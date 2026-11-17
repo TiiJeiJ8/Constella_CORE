@@ -1,6 +1,6 @@
 {
   "name": "constella-core-api",
-  "version": "1.3.2",
+  "version": "1.4.1",
   "description": "Enterprise-grade backend API built with Node.js and TypeScript",
   "main": "dist/server.js",
   "scripts": {
