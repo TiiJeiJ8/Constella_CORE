@@ -1,6 +1,12 @@
 node_modules
+.cache
+.npm-cache
+data
+uploads
+config/local.yaml
 dist
 .env
+.env.*
 logs
 coverage
 *.log

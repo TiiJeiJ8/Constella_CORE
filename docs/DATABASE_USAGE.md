@@ -3,17 +3,19 @@
 ## 概述
 
 Constella CORE 使用灵活的数据库配置，支持：
-- **开发环境**：内存数据库（无需配置）
-- **生产环境**：PostgreSQL（完整的持久化存储）
+- **开发环境**：SQLite，默认保存到 `data/constella-dev.db`，服务重启后账号、房间和成员关系仍保留
+- **生产环境**：SQLite，默认保存到 `data/db/constella.db`；部署时也可使用项目支持的其他配置
 
 ## 配置文件
 
 ### 开发环境（默认）
-配置文件：[config/default.yaml](../config/default.yaml)
+配置文件：[config/development.yaml](../config/development.yaml)
 
 ```yaml
 database:
-  type: memory  # 使用内存数据库
+  type: sqlite
+  sqlite:
+    filepath: ./data/constella-dev.db
 ```
 
 ### 生产环境
@@ -21,22 +23,9 @@ database:
 
 ```yaml
 database:
-  type: postgres
-  postgres:
-    host: ${DB_HOST}
-    port: ${DB_PORT}
-    database: ${DB_NAME}
-    user: ${DB_USER}
-    password: ${DB_PASSWORD}
-```
-
-环境变量：
-```bash
-export DB_HOST=localhost
-export DB_PORT=5432
-export DB_NAME=constella_core
-export DB_USER=postgres
-export DB_PASSWORD=your_password
+  type: sqlite
+  sqlite:
+    filepath: ./data/db/constella.db
 ```
 
 ## 数据库管理命令
@@ -203,27 +192,17 @@ npm run start:prod
 
 ## 开发流程
 
-### 1. 启动开发服务器（使用内存数据库）
+### 1. 启动开发服务器（使用持久化 SQLite）
 
 ```bash
 npm run dev
 ```
 
-### 2. 切换到 PostgreSQL 测试
+开发数据保存在 `server/data/constella-dev.db`，重启服务后账号、房间和成员关系仍会保留。`npm run dev:sqlite` 是显式选择同一 SQLite 配置的兼容命令。
 
-修改 [config/default.yaml](../config/default.yaml)：
+### 2. 使用独立配置进行本地数据库测试
 
-```yaml
-database:
-  type: postgres  # 改为 postgres
-```
-
-然后运行迁移：
-
-```bash
-npm run db:migrate
-npm run dev
-```
+本地开发当前支持 SQLite 与进程内 memory store；memory store 在进程退出后会清空，不适合需要跨重启保留房间数据的开发流程。测试环境使用独立的 `config/test.yaml`，不会读取开发数据库。
 
 ## 数据库连接管理
 

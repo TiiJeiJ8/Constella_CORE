@@ -2,7 +2,7 @@ import type { YjsWebSocketServer } from './server'
 
 let currentYjsWebSocketServer: YjsWebSocketServer | null = null
 
-export function setYjsWebSocketServer(server: YjsWebSocketServer) {
+export function setYjsWebSocketServer(server: YjsWebSocketServer | null) {
     currentYjsWebSocketServer = server
 }
 

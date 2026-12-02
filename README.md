@@ -6,11 +6,11 @@ Constella 的后端服务，负责认证、房间与权限、资源管理、局�
 
 ## 版本
 
-- 当前后端版本：`1.0.1`
+- 当前后端版本：`1.4.2`
 
 ## 运行要求
 
-- Node.js：`22.12.0` (适用于独立服务器部署；Electron 桌面应用捆绑了自己的 Node 运行环境)
+- Node.js `22.12.0`，适用于独立服务器部署。Electron 桌面应用捆绑自己的 Node 运行环境。
 - npm：`>=9`
 
 > [!NOTE]
@@ -26,12 +26,13 @@ Constella 的后端服务，负责认证、房间与权限、资源管理、局�
 - 资源能力：房间内上传、列表、删除
 - Yjs WebSocket 协作中继（与主服务同进程）
 - 房间 relay token 生成与校验
+- 持久化快照列表、创建、读取、删除与服务端恢复同步
 - Bonjour/mDNS 局域网发现发布
 - 数据维护任务（快照、token、孤立资源清理）
 
 ## 当前数据与持久化
 
-- 业务数据库：`memory` 或 `sqlite`
+- 业务数据库：`memory` 或 `sqlite`（production 默认 SQLite）
 - Yjs 持久化：`leveldb` 或 `memory`
 
 ## API 与网络基础
@@ -42,11 +43,9 @@ Constella 的后端服务，负责认证、房间与权限、资源管理、局�
 
 ## 配置加载规则
 
-服务配置按以下顺序加载：
+服务从 `CONSTELLA_CONFIG_DIR` 指定的目录读取配置；未指定时使用工作目录下的 `config/`。存在 `config/{NODE_ENV}.yaml` 时使用该文件，否则使用 `config/default.yaml`。环境配置是完整配置文件，与 default 文件之间不做合并。
 
-1. `config/default.yaml`
-2. `config/{NODE_ENV}.yaml`（存在时）
-3. 环境变量覆盖配置文件值
+`config/production.yaml` 明确使用 SQLite 和 LevelDB，数据文件相对于服务工作目录保存在 `data/db/constella.db`、`data/yjs/`，上传文件在 `uploads/`。`PORT`、`API_PREFIX`、`CORS_ORIGIN` 和 `LOG_LEVEL` 可通过环境变量设置。CORS 来源使用精确的 origin，可用英文逗号列出多个值，例如 `https://notes.example.com,http://localhost:5173`。Electron `file://` 客户端需要访问独立后端时，可显式添加 `null` 来源。
 
 ## JWT 密钥（打包分发场景）
 
@@ -61,13 +60,14 @@ JWT 密钥优先级如下：
 
 Windows 下默认写入路径：
 
-- `%APPDATA%/Roaming/Constella/config.local.yaml`
+- `%APPDATA%/Constella/config.local.yaml`
 
 可通过环境变量 `CONSTELLA_USER_CONFIG_DIR` 自定义本地配置目录。
 
 注意事项：
 
-- 生产环境如果无法写入本地配置且又未提供有效密钥，服务会启动失败（Fail Fast）。
+- 生产环境显式提供的 `JWT_SECRET` 必须是至少 32 个字符的有效值，不安全的值会阻止启动。未显式提供密钥的桌面分发场景仍会生成并保存本地随机密钥。
+- 生产环境如果无法写入本地配置且又未提供有效密钥，服务会启动失败。
 - `your_jwt_secret_key`、`your_jwt_secret_key_change_in_production` 等占位符会被视为不安全并拒绝使用。
 - 测试环境（`NODE_ENV=test`）仍允许测试密钥，避免影响自动化测试。
 
@@ -75,38 +75,63 @@ Windows 下默认写入路径：
 
 ```bash
 cd server
-npm install
+npm ci
 npm run dev
 ```
 
 ## 生产运行
 
 ```bash
+npm ci
 npm run build
 npm run start:prod
 ```
 
-或直接：
+执行构建后，也可以从服务目录直接运行，并显式设置生产环境。
 
 ```bash
-node dist/server.js
+NODE_ENV=production node dist/server.js
 ```
 
 ## Docker
 
-当前仓库 `docker-compose.yml` 提供单个 `core` 服务：
+`Dockerfile` 的构建和运行阶段均使用 `node:22.12.0-bookworm-slim`。编译工具留在构建阶段，运行镜像携带生产依赖并使用 `node` 用户启动。Compose 提供一个 `core` 服务。
+
+在 `server/` 中复制 `.env.example` 为 `.env`，填写 `JWT_SECRET` 和 `CORS_ORIGIN`。密钥可通过 `openssl rand -hex 32` 生成。`.env.example` 中两个值为空，Compose 会在缺失时提示配置。
 
 ```bash
-docker compose up -d
+docker compose up -d --build
+docker compose ps
+docker compose logs --tail=100 core
 ```
+
+默认宿主端口为 3000，可在 `.env` 中设置 `PORT`。Compose 健康检查请求容器内的 `/health`，服务就绪后状态变为 healthy。
+
+五个命名卷保存业务 SQLite、Yjs LevelDB、上传文件、日志和本地运行时配置。`docker compose down` 保留命名卷，再次启动时会继续使用；`docker compose down --volumes` 会删除这些数据。升级前应备份数据卷和有效 JWT 密钥。
+
+备份时先用 `docker compose stop core` 停止写入，再复制 SQLite 卷、Yjs 卷、上传文件卷和运行时配置卷。恢复时在停止服务的状态下恢复同一组卷，再启动并检查登录、房间与画布内容。SQLite、LevelDB 和上传文件须以同一停机时间点的一组数据恢复。
+
+Docker Desktop 和 bridge 网络下的 mDNS 广播通常无法直接到达宿主局域网。客户端可手动填写服务器的宿主 IP 与端口，或反向代理的 HTTPS 地址。公网部署需由反向代理提供 HTTPS/WSS，并转发 `/api/v1`、`/ws` 与 `/uploads`。
 
 ## 常用脚本
 
-- `npm run dev`：开发模式
-- `npm run dev:sqlite`：开发模式（sqlite）
+### 1.4.2 升级与兼容
+
+- 登录标识是用户名 / User ID，正式请求字段为 `username`。旧 `{ email: "<用户名>", password }` 继续可用；同时提供两字段时以 `username` 为准。注册分别检查用户名与邮箱重复。
+- 启动监听前自动逐条将旧刷新令牌明文转换为 SHA-256 摘要，可在中断后重启继续；已转换的摘要不再次哈希。客户端令牌、有效期及刷新响应格式不变。升级前备份业务库和有效密钥；摘要迁移后不要直接回退到只识别明文令牌的旧后端。
+- production 业务库默认 SQLite。早期 memory 实例中的内存数据不会凭空迁入新库；升级前确认实际数据目录。桌面应用将可变后端数据保存在用户数据目录的 `backend/`，不写入安装目录；旧安装目录中已有的数据需要停机备份后迁入该位置。
+- 快照在 `room_documents` 中持久保存，遵循既有 `snapshotRetention`。列表、详情、创建、删除及服务端恢复见 [API](./docs/API.md)。恢复成功前等待 Yjs 持久化，普通编辑和断线重连仍使用既有协作通道。
+- 成员降权或移除立即关闭该成员在房间内的已有实时连接；重连按当前权限授权。
+- CI 在 Node 20.19.0 / 22.12.0 执行构建（含类型检查）与 Jest。容器运行时固定为 Node 22.12.0。
+
+### 开发与回归命令
+
+- `npm run dev`：开发模式，默认使用持久化 SQLite `data/constella-dev.db`
+- `npm run dev:sqlite`：显式使用同一持久化 SQLite 配置的兼容命令
 - `npm run build`：编译到 `dist/`
 - `npm run start`：启动编译产物
 - `npm run start:prod`：生产模式启动
+- `npm test -- --runInBand`：运行后端回归测试
 
 ## 文档
 

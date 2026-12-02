@@ -96,18 +96,21 @@ export function verifyRelayToken(
     }
 }
 
-export function extractRoomId(url: string): string | null {
-    const roomMatch = url.match(/\/ws\/(room:[a-z0-9-]+)/);
-    if (roomMatch) {
-        return roomMatch[1];
-    }
+export function extractRoomId(url: string, websocketPath = config.websocket.path): string | null {
+    try {
+        const pathname = new URL(url, 'http://localhost').pathname;
+        const basePath = `/${websocketPath.split('/').filter(Boolean).join('/')}`;
+        const prefix = basePath === '/' ? '/' : `${basePath}/`;
+        if (!pathname.startsWith(prefix)) return null;
 
-    const uuidMatch = url.match(/\/ws\/([a-f0-9-]{36})/i);
-    if (uuidMatch) {
-        return uuidMatch[1];
+        const encodedRoomId = pathname.slice(prefix.length).split('/')[0];
+        const roomId = decodeURIComponent(encodedRoomId);
+        if (/^room:[a-z0-9-]+$/i.test(roomId)) return roomId;
+        if (/^[a-f0-9-]{36}$/i.test(roomId)) return roomId;
+        return null;
+    } catch {
+        return null;
     }
-
-    return null;
 }
 
 export function canAccessRoom(payload: RelayTokenPayload, roomId: string): boolean {

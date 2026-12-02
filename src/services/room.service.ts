@@ -15,6 +15,9 @@ import { RoomAuditLogModel } from '../models/roomAuditLog.model';
 import { roomAuditService } from './roomAudit.service';
 import { RoomInvitationModel } from '../models/roomInvitation.model';
 import { RoomTodoModel } from '../models/roomTodo.model';
+import { RoomDocumentModel } from '../models/roomDocument.model';
+import { RoomSnapshot, RoomSnapshotState } from '../types/database';
+import { isSnapshotState } from '../utils/snapshot';
 
 interface CreateRoomParams {
     name: string;
@@ -1046,6 +1049,25 @@ export class RoomService {
 
             const updatedMember = await RoomMemberModel.updateRole(member_id, nextRole);
 
+            getYjsWebSocketServer()?.broadcastRoomEvent(room_id, {
+                type: 'room_permissions_updated',
+                roomId: room_id,
+                targetUserId: targetMember.user_id,
+                memberId: member_id,
+                role: nextRole,
+                actorUserId: requester_id,
+            });
+
+            const previousCapabilities = this.buildCapabilities(targetRole);
+            const nextCapabilities = this.buildCapabilities(nextRole);
+            const lostCapability = Object.keys(previousCapabilities).some((key) => (
+                previousCapabilities[key as keyof typeof previousCapabilities] &&
+                !nextCapabilities[key as keyof typeof nextCapabilities]
+            ));
+            if (lostCapability) {
+                getYjsWebSocketServer()?.closeUserConnections(room_id, targetMember.user_id, 'Room permissions changed');
+            }
+
             await roomAuditService.record({
                 room_id,
                 actor_user_id: requester_id,
@@ -1056,15 +1078,6 @@ export class RoomService {
                     previous_role: targetRole,
                     new_role: nextRole,
                 },
-            });
-
-            getYjsWebSocketServer()?.broadcastRoomEvent(room_id, {
-                type: 'room_permissions_updated',
-                roomId: room_id,
-                targetUserId: targetMember.user_id,
-                memberId: member_id,
-                role: nextRole,
-                actorUserId: requester_id,
             });
 
             return {
@@ -1115,6 +1128,15 @@ export class RoomService {
                 throw new AppError('Failed to remove member', 500);
             }
 
+            getYjsWebSocketServer()?.broadcastRoomEvent(room_id, {
+                type: 'room_members_updated',
+                roomId: room_id,
+                targetUserId: targetMember.user_id,
+                memberId: member_id,
+                actorUserId: requester_id,
+            });
+            getYjsWebSocketServer()?.closeUserConnections(room_id, targetMember.user_id, 'Room membership removed');
+
             await roomAuditService.record({
                 room_id,
                 actor_user_id: requester_id,
@@ -1124,14 +1146,6 @@ export class RoomService {
                     member_id,
                     removed_role: targetRole,
                 },
-            });
-
-            getYjsWebSocketServer()?.broadcastRoomEvent(room_id, {
-                type: 'room_members_updated',
-                roomId: room_id,
-                targetUserId: targetMember.user_id,
-                memberId: member_id,
-                actorUserId: requester_id,
             });
 
             return {
@@ -1174,6 +1188,7 @@ export class RoomService {
             }
 
             const updatedRequester = await RoomMemberModel.updateRole(requesterMember.id, RoomRole.ADMIN);
+            getYjsWebSocketServer()?.closeUserConnections(room_id, requester_id, 'Room ownership changed');
             const updatedTarget = await RoomMemberModel.updateRole(member_id, RoomRole.OWNER);
             await RoomModel.update(room_id, { owner_id: targetMember.user_id });
 
@@ -1425,6 +1440,87 @@ export class RoomService {
             logger.error('Error generating relay token:', error);
             throw error;
         }
+    }
+
+    async getRoomSnapshots(roomId: string, requesterId: string) {
+        const role = await this.getUserRole(roomId, requesterId);
+        if (!this.buildCapabilities(role).can_view) {
+            throw new AppError('User is not a member of this room', 403);
+        }
+
+        return { snapshots: await RoomDocumentModel.listRoomSnapshots(roomId) };
+    }
+
+    async createRoomSnapshot(params: {
+        roomId: string;
+        requesterId: string;
+        name: string;
+        auto: boolean;
+        state: RoomSnapshotState;
+    }): Promise<{ snapshot: RoomSnapshot }> {
+        const role = await this.getUserRole(params.roomId, params.requesterId);
+        if (!this.buildCapabilities(role).can_manage_snapshots) {
+            throw new AppError('User cannot manage snapshots in this room', 403);
+        }
+
+        const name = params.name.trim();
+        if (!name || !isSnapshotState(params.state)) {
+            throw new AppError('Valid snapshot name and state are required', 400);
+        }
+
+        const snapshot = await RoomDocumentModel.createRoomSnapshot(params.roomId, {
+            name,
+            auto: params.auto,
+            state: params.state,
+        });
+        const retention = config.performance.maintenance.snapshotRetention;
+        if (retention > 0) {
+            await RoomDocumentModel.cleanRoomSnapshots(params.roomId, retention);
+        }
+
+        return { snapshot };
+    }
+
+    async getRoomSnapshot(roomId: string, snapshotId: string, requesterId: string) {
+        const role = await this.getUserRole(roomId, requesterId);
+        if (!this.buildCapabilities(role).can_view) {
+            throw new AppError('User is not a member of this room', 403);
+        }
+
+        const snapshot = await RoomDocumentModel.getRoomSnapshot(roomId, snapshotId);
+        if (!snapshot) {
+            throw new AppError('Snapshot not found', 404);
+        }
+
+        return { snapshot };
+    }
+
+    async restoreRoomSnapshot(roomId: string, snapshotId: string, requesterId: string) {
+        const role = await this.getUserRole(roomId, requesterId);
+        if (!this.buildCapabilities(role).can_manage_snapshots) {
+            throw new AppError('User cannot manage snapshots in this room', 403);
+        }
+        const snapshot = await RoomDocumentModel.getRoomSnapshot(roomId, snapshotId);
+        if (!snapshot) throw new AppError('Snapshot not found', 404);
+        if (!isSnapshotState(snapshot.state)) throw new AppError('Invalid snapshot state', 400);
+        const realtime = getYjsWebSocketServer();
+        if (!realtime) throw new AppError('Realtime service unavailable', 503);
+        await realtime.restoreSnapshot(roomId, snapshot.state);
+        return { success: true, snapshotId };
+    }
+
+    async deleteRoomSnapshot(roomId: string, snapshotId: string, requesterId: string) {
+        const role = await this.getUserRole(roomId, requesterId);
+        if (!this.buildCapabilities(role).can_manage_snapshots) {
+            throw new AppError('User cannot manage snapshots in this room', 403);
+        }
+
+        const deleted = await RoomDocumentModel.deleteRoomSnapshot(roomId, snapshotId);
+        if (!deleted) {
+            throw new AppError('Snapshot not found', 404);
+        }
+
+        return { success: true };
     }
 
     async getRoomTodos(roomId: string, requesterId: string) {

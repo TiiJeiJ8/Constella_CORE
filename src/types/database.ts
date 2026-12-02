@@ -232,6 +232,22 @@ export interface CreateRoomDocumentParams {
     is_snapshot?: boolean;
 }
 
+export interface RoomSnapshotState {
+    nodes: Array<Record<string, unknown> & { id: string }>;
+    edges: Array<Record<string, unknown> & { id: string }>;
+}
+
+export interface RoomSnapshotMetadata {
+    id: string;
+    name: string;
+    createdAt: string;
+    auto: boolean;
+}
+
+export interface RoomSnapshot extends RoomSnapshotMetadata {
+    state: RoomSnapshotState;
+}
+
 // 房间邀请表（可选）
 export interface RoomInvitation {
     id: string;

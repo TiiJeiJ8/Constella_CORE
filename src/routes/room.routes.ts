@@ -41,7 +41,13 @@ router.get('/', authenticateToken, (req, res, next) => roomController.getRooms(r
  * Room member list for member management.
  */
 router.get('/:id/members', authenticateToken, (req, res, next) => roomController.getRoomMembers(req, res, next));
+router.get('/:id/collaboration-state', authenticateToken, (req, res, next) => roomController.getCollaborationState(req, res, next));
 router.get('/:id/audit-logs', authenticateToken, (req, res, next) => roomController.getRoomAuditLogs(req, res, next));
+router.get('/:id/snapshots', authenticateToken, (req, res, next) => roomController.getRoomSnapshots(req, res, next));
+router.post('/:id/snapshots', authenticateToken, (req, res, next) => roomController.createRoomSnapshot(req, res, next));
+router.get('/:id/snapshots/:snapshotId', authenticateToken, (req, res, next) => roomController.getRoomSnapshot(req, res, next));
+router.post('/:id/snapshots/:snapshotId/restore', authenticateToken, (req, res, next) => roomController.restoreRoomSnapshot(req, res, next));
+router.delete('/:id/snapshots/:snapshotId', authenticateToken, (req, res, next) => roomController.deleteRoomSnapshot(req, res, next));
 router.get('/:id/todos', authenticateToken, (req, res, next) => roomController.getRoomTodos(req, res, next));
 router.post('/:id/todos', authenticateToken, (req, res, next) => roomController.createRoomTodo(req, res, next));
 router.patch('/:id/todos/:todoId', authenticateToken, (req, res, next) => roomController.updateRoomTodo(req, res, next));
@@ -112,6 +118,15 @@ router.post('/:id/assets', authenticateToken, upload.single('file'), (req, res, 
 router.get('/:id/assets', authenticateToken, (req, res, next) =>
     assetController.getAssets(req, res, next)
 );
+
+/** Authenticated asset bytes. variant is fixed by the route; the client cannot choose a URL. */
+router.get('/:id/assets/:assetId/file', authenticateToken, (req, res, next) =>
+    assetController.getAssetImage(req, res, next)
+);
+router.get('/:id/assets/:assetId/preview', authenticateToken, (req, res, next) => {
+    req.params.variant = 'preview';
+    assetController.getAssetImage(req, res, next);
+});
 
 /**
  * DELETE /api/v1/rooms/:id/assets/:assetId

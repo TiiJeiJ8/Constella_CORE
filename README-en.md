@@ -6,7 +6,7 @@ Backend service for Constella collaboration, including authentication, room mana
 
 ## Version
 
-- Current server version: `1.0.1`
+- Current server version: `1.4.2`
 
 ## Runtime Requirements
 
@@ -26,12 +26,13 @@ Backend service for Constella collaboration, including authentication, room mana
 - Asset APIs: upload/list/delete under room scope
 - Yjs websocket relay mounted in the same server process
 - Room relay token generation for websocket auth
+- Persistent snapshot listing, creation, retrieval, deletion, and server-authorized restore/sync
 - LAN discovery publisher (Bonjour/mDNS)
 - Database maintenance tasks (snapshots/tokens/orphan assets)
 
 ## Data & Persistence (Current)
 
-- Business database: `memory` or `sqlite`
+- Business database: `memory` or `sqlite` (production defaults to SQLite)
 - Yjs persistence: `leveldb` or `memory`
 
 ## API / Network Basics
@@ -42,11 +43,9 @@ Backend service for Constella collaboration, including authentication, room mana
 
 ## Config Loading Rule
 
-Server config is loaded in this order:
+The server reads configuration from `CONSTELLA_CONFIG_DIR`, or from `config/` under its working directory when no override is provided. It uses `config/{NODE_ENV}.yaml` when present and otherwise uses `config/default.yaml`. Each environment file is complete and is loaded independently.
 
-1. `config/default.yaml`
-2. `config/{NODE_ENV}.yaml` (if exists)
-3. environment variables override file values
+`config/production.yaml` selects SQLite and LevelDB. The paths are relative to the service working directory: `data/db/constella.db`, `data/yjs/`, and `uploads/`. Set `PORT`, `API_PREFIX`, `CORS_ORIGIN`, and `LOG_LEVEL` through environment variables. CORS accepts exact origins separated by commas, such as `https://notes.example.com,http://localhost:5173`. Add `null` explicitly when an Electron `file://` client needs access to a separately deployed backend.
 
 ## JWT Secret (Packaged Distribution)
 
@@ -61,13 +60,14 @@ JWT secret resolution priority:
 
 Default write path on Windows:
 
-- `%APPDATA%/Roaming/Constella/config.local.yaml`
+- `%APPDATA%/Constella/config.local.yaml`
 
 You can override the local config directory via `CONSTELLA_USER_CONFIG_DIR`.
 
 Notes:
 
-- In production, if no valid secret is provided and local persistence fails, startup will fail fast.
+- An explicitly supplied production `JWT_SECRET` must contain at least 32 characters and pass the unsafe-value check. Invalid values stop startup. A desktop distribution without an explicit secret still generates and persists its local random secret.
+- In production, if no valid secret is provided and local persistence fails, startup will fail.
 - Placeholder values like `your_jwt_secret_key` and `your_jwt_secret_key_change_in_production` are treated as unsafe and rejected.
 - Test environment (`NODE_ENV=test`) still allows the testing secret to keep automated tests stable.
 
@@ -75,38 +75,63 @@ Notes:
 
 ```bash
 cd server
-npm install
+npm ci
 npm run dev
 ```
 
 ## Production Run
 
 ```bash
+npm ci
 npm run build
 npm run start:prod
 ```
 
-or:
+After building, the server can also be started from its service directory with the production environment set explicitly.
 
 ```bash
-node dist/server.js
+NODE_ENV=production node dist/server.js
 ```
 
 ## Docker
 
-The repository currently ships a single `core` service in `docker-compose.yml`.
+The Docker build and runtime stages use `node:22.12.0-bookworm-slim`. Compilation tools stay in build stages, while the final image contains production dependencies and runs as the `node` user. Compose provides one `core` service.
+
+Copy `.env.example` to `.env` in `server/` and set `JWT_SECRET` and `CORS_ORIGIN`. Generate a secret with `openssl rand -hex 32`. Both example values are empty, so Compose reports missing settings.
 
 ```bash
-docker compose up -d
+docker compose up -d --build
+docker compose ps
+docker compose logs --tail=100 core
 ```
+
+The default host port is 3000 and can be changed with `PORT` in `.env`. The container health check requests `/health` and reports healthy when the service is ready.
+
+Five named volumes preserve SQLite business data, Yjs LevelDB data, uploaded files, logs, and local runtime configuration. `docker compose down` retains them for the next startup; `docker compose down --volumes` deletes them. Back up the volumes and the active JWT secret before upgrading.
+
+Stop writes with `docker compose stop core` before copying the SQLite, Yjs, uploads, and runtime-configuration volumes. Restore that set while the service is stopped, then start it and verify login, rooms, and canvas data. Restore SQLite, LevelDB, and uploaded files from the same stopped-service backup.
+
+mDNS publishing through Docker Desktop or a bridge network usually does not reach the host LAN. Clients can enter the host IP and port or a reverse-proxy HTTPS URL manually. Internet deployments need an HTTPS/WSS reverse proxy that forwards `/api/v1`, `/ws`, and `/uploads`.
 
 ## Key Scripts
 
-- `npm run dev` - development server
-- `npm run dev:sqlite` - development with sqlite mode
+### 1.4.2 Upgrade and Compatibility
+
+- Login uses the username / User ID through `username`. Legacy `{ email: "<username>", password }` requests remain valid; an explicit `username` takes precedence. Registration checks duplicate usernames and email addresses separately.
+- Before listening, startup converts plaintext refresh-token rows to SHA-256 digests one at a time. Interrupted migrations resume and existing digests are not hashed twice. Client tokens, lifetimes and refresh responses are unchanged. Back up the business database and active secret before upgrading; do not roll a migrated database back to a plaintext-only backend.
+- Production defaults to SQLite. Existing memory-only data is not automatically imported. The desktop app stores mutable backend data in `backend/` under its user-data directory. Back up and move any older installation-directory data while the application is stopped.
+- Persistent snapshots reuse `room_documents` and `snapshotRetention`. See [API](./docs/API.md) for list, detail, create, delete and server-authorized restore. Restore waits for Yjs persistence before success.
+- Membership removal or capability downgrade closes all existing room connections for the affected member. Reconnection checks current permissions.
+- CI builds (including type checks) and runs Jest on Node 20.19.0 / 22.12.0. Docker uses Node 22.12.0.
+
+### Development and Regression Commands
+
+- `npm run dev` - development server using persistent SQLite at `data/constella-dev.db`
+- `npm run dev:sqlite` - explicit compatibility command for the same SQLite configuration
 - `npm run build` - compile TypeScript to `dist/`
 - `npm run start` - start from `dist/server.js`
 - `npm run start:prod` - production mode start
+- `npm test -- --runInBand` - backend regression tests
 
 ## Docs
 

@@ -80,6 +80,9 @@ export class LevelDBPersistence implements IPersistence {
     private isClosed = false;
     private fallback: MemoryPersistence | null = null;
     private openError: unknown = null;
+    private loadingDocs = new Map<string, Promise<Y.Doc>>();
+    private writes = new Map<string, Promise<void>>();
+    private isClosing = false;
 
     constructor(
         private dbPath: string,
@@ -154,6 +157,17 @@ export class LevelDBPersistence implements IPersistence {
     }
 
     async getYDoc(docName: string): Promise<Y.Doc> {
+        const pending = this.loadingDocs.get(docName);
+        if (pending) return pending;
+        const loading = this.loadYDoc(docName).catch(error => {
+            this.docs.delete(docName);
+            throw error;
+        }).finally(() => this.loadingDocs.delete(docName));
+        this.loadingDocs.set(docName, loading);
+        return loading;
+    }
+
+    private async loadYDoc(docName: string): Promise<Y.Doc> {
         await this.ensureOpen();
 
         if (this.fallback) {
@@ -222,6 +236,19 @@ export class LevelDBPersistence implements IPersistence {
     }
 
     async storeUpdate(docName: string, update: Uint8Array): Promise<void> {
+        return this.queueWrite(docName, () => this.persistUpdate(docName, update));
+    }
+
+    private queueWrite(docName: string, operation: () => Promise<void>): Promise<void> {
+        if (this.isClosing || this.isClosed) return Promise.reject(new Error('LevelDB persistence is closing'));
+        const write = (this.writes.get(docName) || Promise.resolve()).catch(() => undefined).then(operation);
+        this.writes.set(docName, write);
+        const remove = () => { if (this.writes.get(docName) === write) this.writes.delete(docName); };
+        void write.then(remove, remove);
+        return write;
+    }
+
+    private async persistUpdate(docName: string, update: Uint8Array): Promise<void> {
         await this.ensureOpen();
 
         if (this.fallback) {
@@ -229,13 +256,14 @@ export class LevelDBPersistence implements IPersistence {
         }
 
         try {
+            const doc = await this.getYDoc(docName);
             // 获取当前更新数量
             const metaKey = this.getMetaKey(docName);
             let meta = { updateCount: 0 };
 
             try {
                 const metaBuffer = await this.db.get(metaKey);
-                meta = JSON.parse(Buffer.from(metaBuffer).toString());
+                if (metaBuffer) meta = JSON.parse(Buffer.from(metaBuffer).toString());
             } catch (error: unknown) {
                 if ((error as NodeJS.ErrnoException).code !== 'LEVEL_NOT_FOUND') {
                     throw error;
@@ -244,14 +272,13 @@ export class LevelDBPersistence implements IPersistence {
 
             // 存储更新
             const updateKey = this.getUpdateKey(docName, meta.updateCount);
-            await this.db.put(updateKey, update);
-
-            // 更新元数据
             meta.updateCount++;
-            await this.db.put(metaKey, Buffer.from(JSON.stringify(meta)));
+            await this.db.batch([
+                { type: 'put', key: updateKey, value: update },
+                { type: 'put', key: metaKey, value: Buffer.from(JSON.stringify(meta)) },
+            ], { sync: true });
 
             // 应用更新到内存文档
-            const doc = await this.getYDoc(docName);
             Y.applyUpdate(doc, update);
 
             logger.debug(`Stored update for ${docName} (update #${meta.updateCount})`);
@@ -273,6 +300,10 @@ export class LevelDBPersistence implements IPersistence {
     }
 
     async clearDocument(docName: string): Promise<void> {
+        return this.queueWrite(docName, () => this.clearStoredDocument(docName));
+    }
+
+    private async clearStoredDocument(docName: string): Promise<void> {
         await this.ensureOpen();
 
         if (this.fallback) {
@@ -282,6 +313,7 @@ export class LevelDBPersistence implements IPersistence {
         try {
             const metaKey = this.getMetaKey(docName);
             const metaBuffer = await this.db.get(metaKey);
+            if (!metaBuffer) { this.docs.delete(docName); return; }
             const meta = JSON.parse(Buffer.from(metaBuffer).toString());
 
             // 删除所有更新
@@ -309,6 +341,8 @@ export class LevelDBPersistence implements IPersistence {
             return;
         }
 
+        this.isClosing = true;
+        await Promise.allSettled([...this.writes.values(), ...this.loadingDocs.values()]);
         this.isClosed = true;
 
         try {
@@ -335,21 +369,26 @@ export class LevelDBPersistence implements IPersistence {
      * 压缩文档（合并所有更新为单个快照）
      */
     async compactDocument(docName: string): Promise<void> {
+        return this.queueWrite(docName, async () => {
         try {
             const doc = await this.getYDoc(docName);
             const snapshot = Y.encodeStateAsUpdate(doc);
-
-            // 清除旧数据
-            await this.clearDocument(docName);
-
-            // 保存压缩后的快照
-            await this.storeUpdate(docName, snapshot);
+            if (this.fallback) return;
+            const metaKey = this.getMetaKey(docName);
+            const metaBuffer = await this.db.get(metaKey);
+            const count = metaBuffer ? JSON.parse(Buffer.from(metaBuffer).toString()).updateCount : 0;
+            const batch = this.db.batch();
+            for (let index = 1; index < count; index++) batch.del(this.getUpdateKey(docName, index));
+            batch.put(this.getUpdateKey(docName, 0), snapshot);
+            batch.put(metaKey, Buffer.from(JSON.stringify({ updateCount: 1 })));
+            await batch.write({ sync: true });
 
             logger.info(`Compacted document: ${docName}`);
         } catch (error) {
             logger.error(`Error compacting document ${docName}:`, error);
             throw error;
         }
+        });
     }
 }
 

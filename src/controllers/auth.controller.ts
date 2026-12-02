@@ -17,7 +17,9 @@ export class AuthController {
             const { username, email, password } = req.body;
 
             // 参数验证
-            if (!username || !email || !password) {
+            if (typeof username !== 'string' || !username.trim() ||
+                typeof email !== 'string' || !email.trim() ||
+                typeof password !== 'string' || !password) {
                 res.status(400).json(
                     errorResponse('Required fields are missing', 400, AUTH_ERRORS.MISSING_FIELDS)
                 );
@@ -40,10 +42,12 @@ export class AuthController {
      */
     async login(req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
-            const { email, password } = req.body;
+            const { username, email, password } = req.body;
+            const loginUsername = username !== undefined ? username : email;
 
             // 参数验证
-            if (!email || !password) {
+            if (typeof loginUsername !== 'string' || !loginUsername.trim() ||
+                typeof password !== 'string' || !password) {
                 res.status(400).json(
                     errorResponse('Required fields are missing', 400, AUTH_ERRORS.MISSING_FIELDS)
                 );
@@ -51,7 +55,7 @@ export class AuthController {
             }
 
             // 调用服务层
-            const result = await authService.login({ email, password });
+            const result = await authService.login({ username: loginUsername, password });
 
             res.status(200).json(successResponse(result, 'Login successful'));
         } catch (error) {
@@ -69,7 +73,7 @@ export class AuthController {
             const { refresh_token } = req.body;
 
             // 参数验证
-            if (!refresh_token) {
+            if (typeof refresh_token !== 'string' || !refresh_token) {
                 res.status(400).json(
                     errorResponse('Refresh token is required', 400, AUTH_ERRORS.TOKEN_MISSING)
                 );

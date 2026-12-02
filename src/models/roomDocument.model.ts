@@ -1,12 +1,101 @@
 import { randomUUID } from 'crypto';
 import { db } from '../config/database';
-import { RoomDocument, CreateRoomDocumentParams } from '../types/database';
+import {
+    RoomDocument,
+    CreateRoomDocumentParams,
+    RoomSnapshot,
+    RoomSnapshotMetadata,
+} from '../types/database';
 import logger from '../config/logger';
 
 /**
  * Yjs 房间文档模型 - 处理 Yjs 文档持久化的 CRUD 操作
  */
 export class RoomDocumentModel {
+    private static readonly SNAPSHOT_PREFIX = 'snapshot:';
+
+    private static async getSnapshotRows(roomId: string): Promise<RoomDocument[]> {
+        const result = await db.query<RoomDocument>(
+            'SELECT * FROM room_documents WHERE room_id = $1 AND is_snapshot = true',
+            [roomId]
+        );
+
+        return result.rows.filter((row) => row.doc_name.startsWith(this.SNAPSHOT_PREFIX));
+    }
+
+    private static readSnapshot(row: RoomDocument): RoomSnapshot {
+        const snapshotId = row.doc_name.substring(this.SNAPSHOT_PREFIX.length);
+        const serialized = Buffer.isBuffer(row.doc_data)
+            ? row.doc_data.toString('utf8')
+            : Buffer.from(row.doc_data).toString('utf8');
+        const stored = JSON.parse(serialized) as Omit<RoomSnapshot, 'id' | 'createdAt'> & {
+            id?: string;
+            createdAt?: string;
+        };
+
+        return {
+            id: snapshotId,
+            name: stored.name,
+            createdAt: stored.createdAt || new Date(row.created_at).toISOString(),
+            auto: Boolean(stored.auto),
+            state: stored.state,
+        };
+    }
+
+    static async createRoomSnapshot(
+        roomId: string,
+        snapshot: Omit<RoomSnapshot, 'id' | 'createdAt'> & { name: string }
+    ): Promise<RoomSnapshot> {
+        const id = randomUUID();
+        const createdAt = new Date().toISOString();
+        const value: RoomSnapshot = { ...snapshot, id, createdAt };
+        const docName = `${this.SNAPSHOT_PREFIX}${id}`;
+
+        await this.createSnapshot(roomId, docName, Buffer.from(JSON.stringify(value)), Date.now());
+        return value;
+    }
+
+    static async listRoomSnapshots(roomId: string): Promise<RoomSnapshotMetadata[]> {
+        const rows = await this.getSnapshotRows(roomId);
+        return rows
+            .map((row) => this.readSnapshot(row))
+            .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+            .map(({ id, name, createdAt, auto }) => ({ id, name, createdAt, auto }));
+    }
+
+    static async getRoomSnapshot(roomId: string, snapshotId: string): Promise<RoomSnapshot | null> {
+        const docName = `${this.SNAPSHOT_PREFIX}${snapshotId}`;
+        const row = await this.findByRoomAndDoc(roomId, docName);
+        if (!row || !row.is_snapshot) return null;
+        return this.readSnapshot(row);
+    }
+
+    static async deleteRoomSnapshot(roomId: string, snapshotId: string): Promise<boolean> {
+        const result = await db.query(
+            'DELETE FROM room_documents WHERE room_id = $1 AND doc_name = $2 AND is_snapshot = true',
+            [roomId, `${this.SNAPSHOT_PREFIX}${snapshotId}`]
+        );
+        return (result.rowCount ?? 0) > 0;
+    }
+
+    static async cleanRoomSnapshots(roomId: string, keepCount: number): Promise<number> {
+        const snapshots = await this.getSnapshotRows(roomId);
+        const ordered = snapshots.sort((left, right) => {
+            const versionDifference = Number(right.version) - Number(left.version);
+            if (versionDifference !== 0) return versionDifference;
+            return new Date(right.created_at).getTime() - new Date(left.created_at).getTime();
+        });
+        let deleted = 0;
+
+        for (const stale of ordered.slice(Math.max(keepCount, 0))) {
+            if (await this.deleteRoomSnapshot(roomId, stale.doc_name.substring(this.SNAPSHOT_PREFIX.length))) {
+                deleted += 1;
+            }
+        }
+
+        return deleted;
+    }
+
     /**
      * 创建或更新房间文档
      */
@@ -135,14 +224,15 @@ export class RoomDocumentModel {
         docData: Buffer,
         version: number
     ): Promise<RoomDocument> {
+        const id = randomUUID();
         const query = `
-      INSERT INTO room_documents (room_id, doc_name, doc_data, version, is_snapshot, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, true, NOW(), NOW())
+      INSERT INTO room_documents (id, room_id, doc_name, doc_data, version, is_snapshot, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, true, NOW(), NOW())
       RETURNING *
     `;
 
         try {
-            const result = await db.query<RoomDocument>(query, [roomId, docName, docData, version]);
+            const result = await db.query<RoomDocument>(query, [id, roomId, docName, docData, version]);
 
             return result.rows[0];
         } catch (error) {

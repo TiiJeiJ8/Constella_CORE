@@ -26,7 +26,8 @@ async function cleanupOldSnapshots(snapshotRetention: number): Promise<number> {
 
     const grouped = new Map<string, RoomSnapshotRecord[]>();
     result.rows.forEach((row) => {
-        const key = `${row.room_id}::${row.doc_name || 'room'}`;
+        const documentGroup = row.doc_name?.startsWith('snapshot:') ? 'snapshot:' : row.doc_name || 'room';
+        const key = `${row.room_id}::${documentGroup}`;
         const list = grouped.get(key) || [];
         list.push(row);
         grouped.set(key, list);

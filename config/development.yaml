@@ -1,5 +1,5 @@
 # Constella CORE - 开发环境配置
-# 默认使用内存数据库以获得最佳开发体验
+# 使用本地 SQLite 保留账号、房间和权限数据，支持开发服务重启后继续使用。
 
 app:
   env: development
@@ -21,11 +21,11 @@ rateLimit:
 logging:
   level: debug
 
-# 开发环境默认使用内存数据库
+# 开发环境使用持久化 SQLite 数据库
 database:
-  type: memory
-  memory:
-    filename: ':memory:'
+  type: sqlite
+  sqlite:
+    filepath: ./data/constella-dev.db
 
 websocket:
   path: /ws

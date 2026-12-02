@@ -127,7 +127,7 @@ interface UserRuntimeConfig extends ConfigObject {
 // 加载 Yaml 配置文件
 function loadYamlConfig(): YamlConfig {
     const env = process.env.NODE_ENV || 'development';
-    const configDir = path.join(process.cwd(), 'config');
+    const configDir = process.env.CONSTELLA_CONFIG_DIR || path.join(process.cwd(), 'config');
 
     // 优先加载环境特定的配置文件
     const envConfigPath = path.join(configDir, `${env}.yaml`);
@@ -246,6 +246,9 @@ function resolveJwtSecret(yamlSecret?: string): string {
         return envSecret!.trim();
     }
     if (envSecret) {
+        if (env === 'production') {
+            throw new Error('JWT_SECRET must contain at least 32 characters and cannot be a placeholder.');
+        }
         console.warn('JWT_SECRET from env is unsafe or too short, ignoring it.');
     }
 
@@ -291,19 +294,32 @@ function resolveJwtSecret(yamlSecret?: string): string {
 
 const yamlConfig = loadYamlConfig();
 const jwtSecret = resolveJwtSecret(yamlConfig.jwt?.secret);
+const corsOrigin = process.env.CORS_ORIGIN || yamlConfig.cors?.origin;
+const allowedOrigins = (corsOrigin || 'http://localhost:5173,http://localhost:3000')
+    .split(',').map(origin => origin.trim()).filter(Boolean);
+if (process.env.NODE_ENV === 'production') {
+    if (!corsOrigin && !process.env.CONSTELLA_BUNDLED_NODE) {
+        throw new Error('CORS_ORIGIN must specify exact allowed browser origins in production.');
+    }
+    if (!allowedOrigins.length || allowedOrigins.some(origin => {
+        if (origin === 'null') return false; // Explicit opt-in for packaged file:// clients.
+        try {
+            const url = new URL(origin);
+            return !['http:', 'https:'].includes(url.protocol) || url.origin !== origin;
+        } catch { return true; }
+    })) throw new Error('CORS_ORIGIN must contain exact HTTP(S) origins or explicit null, without wildcards or paths.');
+}
 
 export const config = {
     // Application
-    env: yamlConfig.app?.env || process.env.NODE_ENV || 'development',
-    port: yamlConfig.app?.port || parseInt(process.env.PORT || '3000', 10),
-    apiPrefix: yamlConfig.app?.apiPrefix || process.env.API_PREFIX || '/api/v1',
+    env: process.env.NODE_ENV || yamlConfig.app?.env || 'development',
+    port: readNumberEnv('PORT', yamlConfig.app?.port || 3000),
+    apiPrefix: process.env.API_PREFIX || yamlConfig.app?.apiPrefix || '/api/v1',
 
     // CORS
-    corsOrigin: yamlConfig.cors?.origin
-        ? (yamlConfig.cors.origin.includes(',')
-            ? yamlConfig.cors.origin.split(',').map((o: string) => o.trim())
-            : yamlConfig.cors.origin)
-        : process.env.CORS_ORIGIN?.split(',').map(o => o.trim()) || ['http://localhost:5173', 'http://localhost:3000'],
+    corsOrigin: corsOrigin === '*'
+        ? true
+        : allowedOrigins,
 
     // JWT
     jwt: {
@@ -324,7 +340,7 @@ export const config = {
     },
 
     // Logging
-    logLevel: yamlConfig.logging?.level || process.env.LOG_LEVEL || 'info',
+    logLevel: process.env.LOG_LEVEL || yamlConfig.logging?.level || 'info',
 
     // Performance
     performance: {

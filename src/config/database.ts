@@ -70,7 +70,7 @@ class MemoryStore {
         // 兼容多行 INSERT 语句，支持跨行字段列表
         const normalizedSql = sql.replace(/\s+/g, ' ').trim();
         // 匹配 INSERT INTO table_name (...) VALUES (...) RETURNING *
-        const match = normalizedSql.match(/INSERT INTO (\w+)\s*\(([\s\S]*?)\)\s*VALUES\s*\(([\s\S]*?)\)/i);
+        const match = normalizedSql.match(/INSERT INTO (\w+)\s*\((.*?)\)\s*VALUES\s*\((.*)\)(?:\s+RETURNING\s+\*|\s*;?\s*)$/i);
         if (!match) {
             throw new Error('Unsupported INSERT query');
         }
@@ -118,8 +118,7 @@ class MemoryStore {
      * 解析简单的 SQL SELECT 语句
      */
     executeSelect(sql: string, params: any[]): any[] {
-        // 匹配 SELECT * FROM table_name [WHERE ...]
-        const tableMatch = sql.match(/SELECT \* FROM (\w+)/i);
+        const tableMatch = sql.match(/SELECT (?:\*|COUNT\(\*\)\s+as\s+count) FROM (\w+)/i);
         if (!tableMatch) {
             return [];
         }
@@ -135,59 +134,77 @@ class MemoryStore {
         // 解析 WHERE 子句 - 使用 [\s\S] 以支持跨行匹配
         const whereMatch = sql.match(/WHERE\s+([\s\S]+?)(?:ORDER BY|LIMIT|$)/i);
         if (whereMatch) {
-            const whereClause = whereMatch[1].trim();
+            records = records.filter(record => this.matchesWhere(record, whereMatch[1].trim(), params));
+        }
 
-            // 支持多个 AND 条件
-            const conditions = whereClause.split(/\s+AND\s+/i);
+        if (/SELECT COUNT\(\*\)/i.test(sql)) {
+            return [{ count: records.length }];
+        }
 
-            conditions.forEach((condition) => {
-                // 匹配 field = $n 或 field = 'value'
-                const condMatch = condition.match(/(\w+)\s*=\s*\$(\d+)/i);
-                if (condMatch) {
-                    const field = condMatch[1];
-                    const paramIndex = parseInt(condMatch[2]) - 1; // $1 对应 params[0]
-                    const value = params[paramIndex];
-
-                    if (value !== undefined) {
-                        records = records.filter(r => r[field] === value);
-                    }
+        const orderMatch = sql.match(/ORDER BY\s+([\s\S]+?)(?:LIMIT|OFFSET|$)/i);
+        if (orderMatch) {
+            const fields = orderMatch[1].trim().split(',').map(field => field.trim().split(/\s+/));
+            records.sort((left, right) => {
+                for (const [field, direction] of fields) {
+                    const comparison = left[field] < right[field] ? -1 : left[field] > right[field] ? 1 : 0;
+                    if (comparison !== 0) return direction?.toUpperCase() === 'DESC' ? -comparison : comparison;
                 }
+                return 0;
             });
         }
 
+        const offsetMatch = sql.match(/OFFSET\s+(?:\$(\d+)|(\d+))/i);
+        const limitMatch = sql.match(/LIMIT\s+(?:\$(\d+)|(\d+))/i);
+        const offset = offsetMatch ? Number(offsetMatch[1] ? params[Number(offsetMatch[1]) - 1] : offsetMatch[2]) : 0;
+        const limit = limitMatch ? Number(limitMatch[1] ? params[Number(limitMatch[1]) - 1] : limitMatch[2]) : undefined;
+        records = records.slice(offset, limit === undefined ? undefined : offset + limit);
         return records;
+    }
+
+    private matchesWhere(record: any, whereClause: string, params: any[]): boolean {
+        return whereClause.split(/\s+AND\s+/i).every(rawCondition => {
+            const condition = rawCondition.trim();
+            const placeholder = condition.match(/^(\w+)\s*=\s*\$(\d+)$/i);
+            if (placeholder) return record[placeholder[1]] === params[Number(placeholder[2]) - 1];
+
+            const boolean = condition.match(/^(\w+)\s*=\s*(true|false)$/i);
+            if (boolean) return Boolean(record[boolean[1]]) === (boolean[2].toLowerCase() === 'true');
+
+            const literal = condition.match(/^(\w+)\s*=\s*'([^']*)'$/i);
+            if (literal) return String(record[literal[1]] ?? '') === literal[2];
+
+            const date = condition.match(/^(\w+)\s*([<>])\s*NOW\(\)$/i);
+            if (date) {
+                const time = new Date(record[date[1]]).getTime();
+                return date[2] === '<' ? time < Date.now() : time > Date.now();
+            }
+
+            throw new Error(`Unsupported WHERE condition: ${condition}`);
+        });
     }
 
     /**
      * 解析简单的 SQL UPDATE 语句
      */
-    executeUpdate(sql: string, params: any[]): any | null {
-        // 匹配 UPDATE table_name SET ... WHERE id = $n RETURNING *
-        const match = sql.match(/UPDATE (\w+)\s+SET\s+(.*?)\s+WHERE\s+id\s*=\s*\$(\d+)/i);
+    executeUpdate(sql: string, params: any[]): any[] {
+        const match = sql.replace(/\s+/g, ' ').trim().match(/^UPDATE (\w+)\s+SET\s+(.*?)\s+WHERE\s+(.+?)(?:\s+RETURNING\s+\*|\s*;?\s*)$/i);
         if (!match) {
             throw new Error('Unsupported UPDATE query');
         }
 
         const tableName = match[1];
         const setClause = match[2];
-        const idParamIndex = parseInt(match[3]) - 1;
 
         const table = this.tables.get(tableName);
         if (!table) {
             throw new Error(`Table ${tableName} not found`);
         }
 
-        const id = params[idParamIndex];
-        const record = table.get(id);
-
-        if (!record) {
-            return null;
-        }
-
-        // 解析 SET 子句
+        const records = Array.from(table.values()).filter(record => this.matchesWhere(record, match[3], params));
         const setPairs = setClause.split(',').map(p => p.trim());
 
-        setPairs.forEach(pair => {
+        records.forEach(record => {
+            setPairs.forEach(pair => {
             const [field, rawValue] = pair.split('=').map(s => s.trim());
             if (field === 'updated_at') {
                 return;
@@ -201,12 +218,13 @@ class MemoryStore {
             }
 
             record[field] = this.parseSqlLiteral(rawValue);
+            });
+
+            record.updated_at = new Date().toISOString();
+            table.set(record.id, record);
         });
 
-        record.updated_at = new Date().toISOString();
-        table.set(id, record);
-
-        return record;
+        return records;
     }
 
     /**
@@ -361,11 +379,11 @@ class MemoryStore {
                     fields: [],
                 };
             } else if (upperSql.startsWith('UPDATE')) {
-                const record = this.executeUpdate(sql, params);
+                const records = this.executeUpdate(sql, params);
                 return {
-                    rows: record ? [record] : [],
+                    rows: records,
                     command: 'UPDATE',
-                    rowCount: record ? 1 : 0,
+                    rowCount: records.length,
                     oid: 0,
                     fields: [],
                 };
@@ -578,6 +596,9 @@ class SQLiteStore {
             if (typeof param === 'boolean') {
                 return param ? 1 : 0;
             }
+            if (Buffer.isBuffer(param)) {
+                return param;
+            }
             if (typeof param === 'object') {
                 // 如果是对象，序列化为 JSON 字符串
                 return JSON.stringify(param);
@@ -592,29 +613,13 @@ class SQLiteStore {
         convertedSql = convertedSql.replace(/NOW\(\)/gi, "datetime('now')");
 
         // 转换参数占位符：PostgreSQL $1, $2 -> SQLite ?
-        let sqlWithPlaceholders = convertedSql;
         const matches = Array.from(convertedSql.matchAll(/\$(\d+)/g));
-
-        // 按参数号排序以确保正确替换
-        const uniqueParams = [...new Set(matches.map(m => parseInt(m[1])))].sort((a, b) => a - b);
-
-        // 如果有参数占位符，进行转换
-        if (uniqueParams.length > 0) {
-            // 验证参数数量
-            const maxParamNum = Math.max(...uniqueParams);
-            if (params.length < maxParamNum) {
-                throw new Error(`Expected at least ${maxParamNum} parameters, got ${params.length}`);
-            }
-
-            // 从后向前替换以避免干扰位置
-            for (let i = uniqueParams.length - 1; i >= 0; i--) {
-                const paramNum = uniqueParams[i];
-                sqlWithPlaceholders = sqlWithPlaceholders.replace(
-                    new RegExp(`\\$${paramNum}(?!\\d)`, 'g'),
-                    '?'
-                );
-            }
+        const maxParamNum = Math.max(0, ...matches.map(match => Number(match[1])));
+        if (params.length < maxParamNum) {
+            throw new Error(`Expected at least ${maxParamNum} parameters, got ${params.length}`);
         }
+        const boundParams = matches.map(match => cleanParams[Number(match[1]) - 1]);
+        const sqlWithPlaceholders = convertedSql.replace(/\$(\d+)/g, '?');
 
         const upperSql = sql.trim().toUpperCase();
 
@@ -623,12 +628,12 @@ class SQLiteStore {
                 // 处理 INSERT...RETURNING 语句
                 const hasReturning = /RETURNING/i.test(convertedSql);
                 let stmt = this.db.prepare(sqlWithPlaceholders);
-                const info = stmt.run(...cleanParams);
+                const info = stmt.run(...boundParams);
 
                 // 如果是 INSERT...RETURNING，获取插入的行
                 if (hasReturning && info.changes > 0) {
                     // 提取表名和 INSERT 的列列表
-                    const tableMatch = sql.match(/INSERT INTO (\w+)\s*\((.*?)\)/i);
+                    const tableMatch = sql.match(/INSERT INTO (\w+)\s*\(([\s\S]*?)\)/i);
                     if (tableMatch) {
                         const tableName = tableMatch[1];
                         const columnsStr = tableMatch[2];
@@ -678,7 +683,7 @@ class SQLiteStore {
                 };
             } else if (upperSql.startsWith('SELECT')) {
                 const stmt = this.db.prepare(sqlWithPlaceholders);
-                const rows = stmt.all(...cleanParams);
+                const rows = stmt.all(...boundParams);
                 return {
                     rows: rows || [],
                     command: 'SELECT',
@@ -693,7 +698,7 @@ class SQLiteStore {
                 // 之前使用 run()+手动回查会在占位符转换后出现取不到行的问题，导致误判为更新失败。
                 if (hasReturning) {
                     const stmt = this.db.prepare(sqlWithPlaceholders);
-                    const rows = stmt.all(...cleanParams);
+                    const rows = stmt.all(...boundParams);
                     return {
                         rows: rows || [],
                         command: 'UPDATE',
@@ -704,7 +709,7 @@ class SQLiteStore {
                 }
 
                 const stmt = this.db.prepare(sqlWithPlaceholders);
-                const info = stmt.run(...cleanParams);
+                const info = stmt.run(...boundParams);
                 return {
                     rows: [],
                     command: 'UPDATE',
@@ -714,7 +719,7 @@ class SQLiteStore {
                 };
             } else if (upperSql.startsWith('DELETE')) {
                 const stmt = this.db.prepare(sqlWithPlaceholders);
-                const info = stmt.run(...cleanParams);
+                const info = stmt.run(...boundParams);
                 return {
                     rows: [],
                     command: 'DELETE',

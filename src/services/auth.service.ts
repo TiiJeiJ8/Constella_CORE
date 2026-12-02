@@ -6,6 +6,7 @@ import { config } from '../config';
 import logger from '../config/logger';
 import { AppError } from '../utils/appError';
 import { AUTH_ERRORS } from '../constants/errorCodes';
+import { randomUUID } from 'crypto';
 
 /**
  * 注册参数
@@ -20,7 +21,8 @@ interface RegisterParams {
  * 登录参数
  */
 interface LoginParams {
-    email: string;
+    username?: string;
+    email?: string;
     password: string;
 }
 
@@ -62,6 +64,11 @@ export class AuthService {
             throw new AppError('Username already taken', 409, AUTH_ERRORS.USERNAME_EXISTS);
         }
 
+        const existingUserByEmail = await UserModel.findByEmail(email);
+        if (existingUserByEmail) {
+            throw new AppError('Email already registered', 409, AUTH_ERRORS.EMAIL_EXISTS);
+        }
+
         // 密码哈希
         const saltRounds = 10;
         const password_hash = await bcrypt.hash(password, saltRounds);
@@ -92,10 +99,14 @@ export class AuthService {
      * 用户登录
      */
     async login(params: LoginParams): Promise<AuthResponse> {
-        const { email, password } = params;
+        const username = params.username !== undefined ? params.username : params.email;
+        const { password } = params;
 
-        // 使用 username 查找用户
-        const user = await UserModel.findByUsername(email);
+        if (!username) {
+            throw new AppError('Username is required', 400, AUTH_ERRORS.MISSING_FIELDS);
+        }
+
+        const user = await UserModel.findByUsername(username);
 
         if (!user) {
             throw new AppError('User does not exist', 404, AUTH_ERRORS.AUTH_USER_NOT_FOUND);
@@ -138,7 +149,7 @@ export class AuthService {
         }
 
         // 检查令牌是否过期
-        if (new Date() > tokenRecord.expires_at) {
+        if (new Date() > new Date(tokenRecord.expires_at)) {
             throw new AppError('Refresh token has expired', 401, AUTH_ERRORS.TOKEN_EXPIRED);
         }
 
@@ -187,6 +198,7 @@ export class AuthService {
         // 生成刷新令牌
         const refreshToken = jwt.sign(payload, config.jwt.secret, {
             expiresIn: config.jwt.refreshExpiresIn,
+            jwtid: randomUUID(),
         } as jwt.SignOptions);
 
         // 计算刷新令牌过期时间

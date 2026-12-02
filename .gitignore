@@ -1,7 +1,7 @@
 # Dependencies
 node_modules/
-package-lock.json
 .npm-cache
+.cache/
 yarn.lock
 pnpm-lock.yaml
 
@@ -52,13 +52,9 @@ temp/
 data/
 
 # Configuration
-config/production.yaml
 config/local.yaml
 .env.local
 .env.production
 
 # Resource uploads
 uploads/
-
-# test
-tests/

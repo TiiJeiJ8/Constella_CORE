@@ -3,8 +3,43 @@ import { roomService } from '../services/room.service'
 import { successResponse, errorResponse } from '../utils/response'
 import { RoomRole } from '../types/database'
 import logger from '../config/logger'
+import { isSnapshotState } from '../utils/snapshot'
+import { getYjsWebSocketServer } from '../yjs'
 
 export class RoomController {
+    async getCollaborationState(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const userId = req.user?.userId
+            if (!userId) {
+                res.status(401).json(errorResponse('User authentication required', 401))
+                return
+            }
+            // Public room details can be a join preview. They are not a grant
+            // to read collaborative state until membership grants can_view.
+            const access = await roomService.getRoomById(req.params.id, userId)
+            if (!access.capabilities.can_view) {
+                res.status(403).json(errorResponse('Room membership required', 403))
+                return
+            }
+            const realtime = getYjsWebSocketServer()
+            if (!realtime) {
+                res.status(503).json(errorResponse('Realtime service unavailable', 503))
+                return
+            }
+            const state = await realtime.getCollaborationState(req.params.id)
+            res.status(200).json(successResponse({
+                ...state,
+                authorization: {
+                    can_view: access.capabilities.can_view,
+                    can_edit: access.capabilities.can_edit,
+                    role: access.user_role
+                }
+            }, 'Collaboration state retrieved successfully'))
+        } catch (error) {
+            next(error)
+        }
+    }
+
     async createRoom(req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
             const { name, description, is_private, password, settings } = req.body
@@ -127,6 +162,112 @@ export class RoomController {
             res.status(200).json(successResponse(result, 'Room audit logs retrieved successfully'))
         } catch (error) {
             logger.error('Get room audit logs error:', error)
+            next(error)
+        }
+    }
+
+    async getRoomSnapshots(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const { id } = req.params
+            const requesterId = req.user?.userId
+            if (!id || !requesterId) {
+                res.status(!id ? 400 : 401).json(errorResponse(
+                    !id ? 'Room ID is required' : 'User authentication required',
+                    !id ? 400 : 401
+                ))
+                return
+            }
+
+            const result = await roomService.getRoomSnapshots(id, requesterId)
+            res.status(200).json(successResponse(result, 'Room snapshots retrieved successfully'))
+        } catch (error) {
+            logger.error('Get room snapshots error:', error)
+            next(error)
+        }
+    }
+
+    async createRoomSnapshot(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const { id } = req.params
+            const requesterId = req.user?.userId
+            const { name, auto, state } = req.body || {}
+            if (!id || !requesterId) {
+                res.status(!id ? 400 : 401).json(errorResponse(
+                    !id ? 'Room ID is required' : 'User authentication required',
+                    !id ? 400 : 401
+                ))
+                return
+            }
+
+            if (typeof name !== 'string' || !name.trim() || typeof auto !== 'boolean' || !isSnapshotState(state)) {
+                res.status(400).json(errorResponse('Snapshot name, auto flag, nodes, and edges are required', 400))
+                return
+            }
+
+            const result = await roomService.createRoomSnapshot({
+                roomId: id,
+                requesterId,
+                name,
+                auto,
+                state,
+            })
+            res.status(201).json(successResponse(result, 'Room snapshot created successfully'))
+        } catch (error) {
+            logger.error('Create room snapshot error:', error)
+            next(error)
+        }
+    }
+
+    async getRoomSnapshot(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const { id, snapshotId } = req.params
+            const requesterId = req.user?.userId
+            if (!id || !snapshotId || !requesterId) {
+                res.status(!requesterId ? 401 : 400).json(errorResponse(
+                    !requesterId ? 'User authentication required' : 'Room ID and snapshot ID are required',
+                    !requesterId ? 401 : 400
+                ))
+                return
+            }
+
+            const result = await roomService.getRoomSnapshot(id, snapshotId, requesterId)
+            res.status(200).json(successResponse(result, 'Room snapshot retrieved successfully'))
+        } catch (error) {
+            logger.error('Get room snapshot error:', error)
+            next(error)
+        }
+    }
+
+    async restoreRoomSnapshot(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const requesterId = req.user?.userId
+            if (!requesterId) {
+                res.status(401).json(errorResponse('User authentication required', 401))
+                return
+            }
+            const result = await roomService.restoreRoomSnapshot(req.params.id, req.params.snapshotId, requesterId)
+            res.status(200).json(successResponse(result, 'Room snapshot restored successfully'))
+        } catch (error) {
+            next(error)
+        }
+    }
+
+    async deleteRoomSnapshot(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const { id, snapshotId } = req.params
+            const requesterId = req.user?.userId
+            if (!id || !snapshotId || !requesterId) {
+                res.status(!requesterId ? 401 : 400).json(errorResponse(
+                    !requesterId ? 'User authentication required' : 'Room ID and snapshot ID are required',
+                    !requesterId ? 401 : 400
+                ))
+                return
+            }
+
+            const result = await roomService.deleteRoomSnapshot(id, snapshotId, requesterId)
+            res.status(200).json(successResponse(result, 'Room snapshot deleted successfully'))
+        } catch (error) {
+            logger.error('Delete room snapshot error:', error)
             next(error)
         }
     }

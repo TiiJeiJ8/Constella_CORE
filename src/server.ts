@@ -5,11 +5,13 @@ import { db } from './config/database';
 import { YjsWebSocketServer, createPersistence, setYjsWebSocketServer } from './yjs';
 import { startLanDiscoveryPublisher, stopLanDiscoveryPublisher } from './discovery';
 import { startDatabaseMaintenance } from './maintenance';
+import { RefreshTokenModel } from './models/refreshToken.model';
 
 const startServer = async () => {
     try {
         logger.info('Initializing database connection...');
         await db.initialize();
+        await RefreshTokenModel.migratePlaintextTokens();
         logger.info('Database connection established');
 
         const server = app.listen(config.port, '0.0.0.0', () => {
@@ -34,45 +36,25 @@ const startServer = async () => {
         logger.info(`YJS WebSocket server initialized at ${config.websocket.path}`);
         const maintenance = startDatabaseMaintenance();
 
+        let shuttingDown = false;
         const gracefulShutdown = async (signal: string) => {
+            if (shuttingDown) return;
+            shuttingDown = true;
             logger.info(`${signal} received, closing server gracefully`);
-
-            server.close(async () => {
-                logger.info('Server closed');
-
-                try {
-                    await yjsServer.close();
-                    logger.info('YJS WebSocket server closed');
-                } catch (error) {
-                    logger.error('Error closing YJS server:', error);
-                }
-
-                try {
-                    await stopLanDiscoveryPublisher();
-                } catch (error) {
-                    logger.error('Error stopping LAN discovery publisher:', error);
-                }
-
-                try {
-                    maintenance.stop();
-                } catch (error) {
-                    logger.error('Error stopping DB maintenance:', error);
-                }
-
-                try {
-                    await db.close();
-                    logger.info('Database connection closed');
-                } catch (error) {
-                    logger.error('Error closing database:', error);
-                }
-
-                process.exit(0);
-            });
-
-            setTimeout(() => {
+            const timeout = setTimeout(() => {
                 logger.error('Forced shutdown after timeout');
                 process.exit(1);
             }, 10000);
+            // HTTP close waits for upgraded sockets, so stop WebSockets before awaiting it.
+            const httpClosed = new Promise<void>(resolve => server.close(() => resolve()));
+            let failed = false;
+            maintenance.stop();
+            for (const close of [() => yjsServer.close(), () => stopLanDiscoveryPublisher(), () => httpClosed, () => db.close()]) {
+                try { await close(); }
+                catch (error) { failed = true; logger.error('Shutdown cleanup failed:', error); }
+            }
+            clearTimeout(timeout);
+            process.exit(failed ? 1 : 0);
         };
 
         process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));

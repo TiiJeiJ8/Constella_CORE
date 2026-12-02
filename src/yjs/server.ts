@@ -8,6 +8,9 @@ import * as decoding from 'lib0/decoding';
 import { IPersistence } from './persistence';
 import { verifyRelayToken, extractRoomId, authorizeRoomAccess, RelayTokenPayload } from './auth';
 import logger from '../config/logger';
+import { RoomSnapshotState } from '../types/database';
+import { isSnapshotState } from '../utils/snapshot';
+import { migrateDocumentContent, migrateNodeContent } from './nodeSchema';
 
 const wsReadyStateConnecting = 0;
 const wsReadyStateOpen = 1;
@@ -36,6 +39,7 @@ interface WSSharedDoc {
     awareness: awarenessProtocol.Awareness;
     conns: Map<WebSocket, Set<number>>;
     name: string;
+    pendingWrites: Promise<void>;
 }
 
 /**
@@ -44,6 +48,7 @@ interface WSSharedDoc {
 export class YjsWebSocketServer {
     private wss: WebSocketServer;
     private docs: Map<string, WSSharedDoc> = new Map();
+    private loadingDocs: Map<string, Promise<WSSharedDoc>> = new Map();
     private persistence: IPersistence;
     private pingInterval: NodeJS.Timeout | null = null;
 
@@ -89,19 +94,24 @@ export class YjsWebSocketServer {
             const url = request.url || '';
 
             // 检查路径
-            if (!url.startsWith(this.options.path)) {
+            const pathname = new URL(url, 'http://localhost').pathname;
+            const basePath = `/${this.options.path.split('/').filter(Boolean).join('/')}`;
+            if (pathname !== basePath && !pathname.startsWith(`${basePath}/`)) {
                 socket.destroy();
                 return;
             }
 
             // 提取房间 ID（先提取，用于白名单检查）
-            const roomId = extractRoomId(url);
+            const roomId = extractRoomId(url, this.options.path);
             if (!roomId) {
                 logger.warn('WebSocket upgrade rejected - invalid room ID format');
                 socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
                 socket.destroy();
                 return;
             }
+
+            const protocolVersion = new URL(url, 'http://localhost').searchParams.get('protocol');
+            const requestedGeneration = new URL(url, 'http://localhost').searchParams.get('generation');
 
             // 验证 token（传递 roomId 以支持测试白名单）
             const tokenPayload = verifyRelayToken(request, roomId);
@@ -121,6 +131,18 @@ export class YjsWebSocketServer {
                 return;
             }
 
+            // State preflight and the WebSocket upgrade are separate HTTP
+            // requests. Check again at the handshake so a snapshot restored
+            // between them cannot silently merge an older cached document.
+            if (protocolVersion === '1' && authorizedPayload.can_write !== false) {
+                const state = await this.getCollaborationState(roomId);
+                if (requestedGeneration === null || !/^\d+$/.test(requestedGeneration) || Number(requestedGeneration) !== state.generation) {
+                    socket.write('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n');
+                    socket.destroy();
+                    return;
+                }
+            }
+
             // 升级连接
             this.wss.handleUpgrade(request, socket, head, (ws) => {
                 // 附加用户信息和房间信息到 WebSocket
@@ -129,9 +151,10 @@ export class YjsWebSocketServer {
                         roomId: string;
                         userId: string;
                         canWrite: boolean;
+                        collaborationProtocol: string | null;
                         tokenPayload: RelayTokenPayload;
                     }
-                ).roomId = roomId;
+                ).roomId = authorizedPayload.room_id;
                 (
                     ws as WebSocket & {
                         roomId: string;
@@ -148,6 +171,16 @@ export class YjsWebSocketServer {
                         tokenPayload: RelayTokenPayload;
                     }
                 ).canWrite = authorizedPayload.can_write !== false;
+                (
+                    ws as WebSocket & {
+                        collaborationProtocol: string | null;
+                    }
+                ).collaborationProtocol = protocolVersion;
+                (ws as WebSocket & { documentGeneration: number }).documentGeneration = Number(requestedGeneration);
+                if (protocolVersion !== '1') {
+                    (ws as WebSocket & { canWrite: boolean }).canWrite = false;
+                    logger.warn(`WebSocket connected read-only for room ${roomId} - unsupported collaboration protocol`);
+                }
                 (
                     ws as WebSocket & {
                         roomId: string;
@@ -176,6 +209,15 @@ export class YjsWebSocketServer {
             return this.docs.get(docName)!;
         }
 
+        const pending = this.loadingDocs.get(docName);
+        if (pending) return pending;
+
+        const loading = this.loadDoc(docName).finally(() => this.loadingDocs.delete(docName));
+        this.loadingDocs.set(docName, loading);
+        return loading;
+    }
+
+    private async loadDoc(docName: string): Promise<WSSharedDoc> {
         // 从持久化加载或创建新文档
         logger.debug(`[Yjs] Loading Y.Doc from persistence: ${docName}`);
         const doc = await this.persistence.getYDoc(docName);
@@ -192,26 +234,37 @@ export class YjsWebSocketServer {
             awareness,
             conns: new Map(),
             name: docName,
+            pendingWrites: Promise.resolve(),
         };
 
+        // A failed incremental write leaves causal structs only in the live document.
+        // Checkpoint the whole document on recovery so later successful writes can replay.
+        let needsCheckpoint = false;
         // 监听文档更新
-        doc.on('update', async (update: Uint8Array) => {
-            // 持久化更新
-            try {
-                await this.persistence.storeUpdate(docName, update);
-            } catch (error) {
-                logger.error(`Error persisting update for ${docName}:`, error);
-            }
+        doc.on('update', (update: Uint8Array) => {
+            // Serialize persistence and broadcasting; retain a rejecting promise for REST callers.
+            const write = wsDoc.pendingWrites.catch(() => undefined).then(async () => {
+                const durableUpdate = needsCheckpoint ? Y.encodeStateAsUpdate(doc) : update;
+                try {
+                    await this.persistence.storeUpdate(docName, durableUpdate);
+                    needsCheckpoint = false;
+                } catch (error) {
+                    needsCheckpoint = true;
+                    throw error;
+                }
 
-            // 广播更新到所有连接
-            const encoder = encoding.createEncoder();
-            encoding.writeVarUint(encoder, messageSync);
-            syncProtocol.writeUpdate(encoder, update);
-            const message = encoding.toUint8Array(encoder);
+                // Recovery also broadcasts the checkpoint, including previously failed structs.
+                const encoder = encoding.createEncoder();
+                encoding.writeVarUint(encoder, messageSync);
+                syncProtocol.writeUpdate(encoder, durableUpdate);
+                const message = encoding.toUint8Array(encoder);
 
-            wsDoc.conns.forEach((_, conn) => {
-                this.send(conn, message);
+                wsDoc.conns.forEach((_, conn) => {
+                    this.send(conn, message);
+                });
             });
+            wsDoc.pendingWrites = write;
+            void write.catch(error => logger.error(`Error persisting update for ${docName}:`, error));
         });
 
         // 监听 awareness 更新
@@ -241,6 +294,10 @@ export class YjsWebSocketServer {
             }
         );
 
+        // Make schema migration durable before any client can independently
+        // create a competing nested Y.Text for a legacy node.
+        migrateDocumentContent(doc);
+        await wsDoc.pendingWrites;
         this.docs.set(docName, wsDoc);
         logger.info(`Created shared document: ${docName}`);
 
@@ -253,6 +310,16 @@ export class YjsWebSocketServer {
     private async handleConnection(conn: WebSocket): Promise<void> {
         const roomId = (conn as WebSocket & { roomId: string }).roomId;
         const userId = (conn as WebSocket & { userId: string }).userId;
+        // The client sends SyncStep1 immediately on open, while LevelDB may still be loading.
+        const pendingMessages: Uint8Array[] = [];
+        let pendingBytes = 0;
+        const collect = (message: Buffer | ArrayBuffer) => {
+            const bytes = new Uint8Array(message);
+            pendingBytes += bytes.byteLength;
+            if (pendingBytes > 1024 * 1024) { conn.close(1009, 'Initialization queue too large'); return; }
+            pendingMessages.push(bytes);
+        };
+        conn.on('message', collect);
 
         try {
             if (!roomId) {
@@ -264,7 +331,19 @@ export class YjsWebSocketServer {
 
             // 获取共享文档
             const wsDoc = await this.getOrCreateDoc(roomId);
+            const connection = conn as WebSocket & { tokenPayload: RelayTokenPayload; canWrite: boolean; collaborationProtocol?: string | null; documentGeneration: number };
+            const currentAccess = await authorizeRoomAccess(connection.tokenPayload, roomId);
+            if (!currentAccess || conn.readyState !== wsReadyStateOpen) {
+                conn.close(1008, 'Room access changed');
+                return;
+            }
+            connection.canWrite = currentAccess.can_write !== false && connection.collaborationProtocol === '1';
+            if (connection.canWrite && connection.documentGeneration !== (wsDoc.doc.getMap<number>('collaboration').get('generation') || 0)) {
+                conn.close(1008, 'Collaboration generation changed');
+                return;
+            }
             wsDoc.conns.set(conn, new Set());
+            conn.off('message', collect);
 
             // 设置消息处理
             conn.on('message', (message: Buffer | ArrayBuffer) => {
@@ -324,10 +403,13 @@ export class YjsWebSocketServer {
                 this.send(conn, encoding.toUint8Array(encoder));
             }
 
+            pendingMessages.forEach(message => this.handleMessage(conn, wsDoc, message));
             logger.info(`User ${userId} connected to room ${roomId} (${wsDoc.conns.size} connections)`);
         } catch (error) {
             logger.error(`Failed to initialize WebSocket connection for user ${userId} in room ${roomId}:`, error);
             conn.close(1011, 'Failed to initialize collaborative document');
+        } finally {
+            conn.off('message', collect);
         }
     }
 
@@ -354,7 +436,13 @@ export class YjsWebSocketServer {
                     const syncTypeDecoder = decoding.createDecoder(message);
                     decoding.readVarUint(syncTypeDecoder);
                     const syncSubtype = decoding.readVarUint(syncTypeDecoder);
-                    const canWrite = (conn as WebSocket & { canWrite?: boolean }).canWrite !== false;
+                    const connection = conn as WebSocket & { canWrite?: boolean; collaborationProtocol?: string | null; documentGeneration?: number };
+                    const canWrite = connection.canWrite !== false && connection.collaborationProtocol === '1';
+                    if (canWrite && connection.documentGeneration !== (wsDoc.doc.getMap<number>('collaboration').get('generation') || 0)) {
+                        connection.canWrite = false;
+                        conn.close(1008, 'Collaboration generation changed');
+                        return;
+                    }
                     if (!canWrite && (syncSubtype === syncMessageStep2 || syncSubtype === syncMessageUpdate)) {
                         logger.warn(`Blocked read-only sync update in room ${wsDoc.name}`);
                         return;
@@ -485,6 +573,67 @@ export class YjsWebSocketServer {
         });
     }
 
+    async restoreSnapshot(roomId: string, state: RoomSnapshotState): Promise<void> {
+        if (!isSnapshotState(state)) throw new Error('Invalid snapshot state');
+        const prepare = (items: RoomSnapshotState['nodes']) => items.map(item => {
+            const value = new Y.Map<unknown>();
+            Object.entries(item).forEach(([key, field]) => {
+                if (key !== 'id') value.set(key, field);
+            });
+            return { id: item.id, value };
+        });
+        const nodes = prepare(state.nodes);
+        const edges = prepare(state.edges);
+        const wsDoc = await this.getOrCreateDoc(roomId);
+        wsDoc.doc.transact(() => {
+            const nodesMap = wsDoc.doc.getMap('nodes');
+            const edgesMap = wsDoc.doc.getMap('edges');
+            nodesMap.clear();
+            edgesMap.clear();
+            nodes.forEach(({ id, value }) => {
+                nodesMap.set(id, value);
+                migrateNodeContent(value);
+            });
+            edges.forEach(({ id, value }) => edgesMap.set(id, value));
+            const metadata = wsDoc.doc.getMap<number>('collaboration');
+            metadata.set('generation', (metadata.get('generation') || 0) + 1);
+        }, 'snapshot-restore');
+        await wsDoc.pendingWrites;
+        // Force the next connection through authorization/generation preflight.
+        // The persisted restore has already been broadcast above.
+        wsDoc.conns.forEach((_ids, connection) => {
+            (connection as WebSocket & { canWrite?: boolean }).canWrite = false;
+            setTimeout(() => connection.close(1008, 'Collaboration generation changed'), 50);
+        });
+    }
+
+    async getCollaborationState(roomId: string): Promise<{ generation: number; protocolVersion: number }> {
+        const wsDoc = await this.getOrCreateDoc(roomId);
+        return {
+            generation: wsDoc.doc.getMap<number>('collaboration').get('generation') || 0,
+            protocolVersion: 1,
+        };
+    }
+
+    closeUserConnections(roomId: string, userId: string, reason = 'Room access changed'): void {
+        const wsDoc = this.docs.get(roomId);
+        if (!wsDoc) return;
+
+        wsDoc.conns.forEach((_controlledIds, conn) => {
+            const connection = conn as WebSocket & { userId?: string; canWrite?: boolean };
+            if (connection.userId !== userId) return;
+
+            connection.canWrite = false;
+            setTimeout(() => {
+                try {
+                    connection.close(1008, reason);
+                } catch (error) {
+                    logger.warn(`Failed to close revoked room connection for ${userId}:`, error);
+                }
+            }, 50);
+        });
+    }
+
     closeRoom(roomId: string, reason = 'Room deleted'): void {
         const wsDoc = this.docs.get(roomId);
         if (!wsDoc) {
@@ -500,6 +649,9 @@ export class YjsWebSocketServer {
         };
 
         this.broadcastRoomEvent(roomId, closeEvent);
+        wsDoc.conns.forEach((_controlledIds, conn) => {
+            (conn as WebSocket & { canWrite?: boolean }).canWrite = false;
+        });
 
         // 给客户端一点时间接收删除事件，再关闭连接并清理文档。
         setTimeout(() => {
@@ -540,9 +692,11 @@ export class YjsWebSocketServer {
             clearInterval(this.pingInterval);
         }
 
-        this.wss.close();
+        this.wss.clients.forEach(conn => conn.terminate());
+        await new Promise<void>(resolve => this.wss.close(() => resolve()));
 
         // 关闭所有文档
+        const writes = await Promise.allSettled(Array.from(this.docs.values(), doc => doc.pendingWrites));
         for (const wsDoc of this.docs.values()) {
             wsDoc.doc.destroy();
             wsDoc.awareness.destroy();
@@ -551,6 +705,8 @@ export class YjsWebSocketServer {
 
         // 关闭持久化
         await this.persistence.close();
+        const failure = writes.find((write): write is PromiseRejectedResult => write.status === 'rejected');
+        if (failure) throw failure.reason;
 
         logger.info('YJS WebSocket server closed');
     }

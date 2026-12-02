@@ -14,7 +14,7 @@ jobs:
 
     strategy:
       matrix:
-        node-version: [18.20.8, 20.19.0]
+        node-version: [20.19.0, 22.12.0]
 
     steps:
       - name: Checkout code
@@ -26,10 +26,13 @@ jobs:
           node-version: ${{ matrix.node-version }}
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build
         run: npm run build
+
+      - name: Test
+        run: npm test -- --runInBand
 
   package-runtime:
     name: Package Server Runtime
@@ -43,10 +46,10 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20.19.0
+          node-version: 22.12.0
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build server
         run: npm run build

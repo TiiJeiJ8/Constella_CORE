@@ -1,0 +1,39 @@
+# Production configuration. Provide exact browser origins through CORS_ORIGIN (no wildcard).
+
+app:
+  env: production
+
+# PORT, API_PREFIX, CORS_ORIGIN and LOG_LEVEL use environment values.
+# Standalone production requires CORS_ORIGIN; bundled Electron uses local origins by default.
+
+jwt:
+  expiresIn: 7d
+  refreshExpiresIn: 30d
+
+database:
+  type: sqlite
+  sqlite:
+    filepath: ./data/db/constella.db
+
+websocket:
+  path: /ws
+  pingInterval: 30000
+  pingTimeout: 5000
+
+yjs:
+  persistence:
+    type: leveldb
+    leveldbPath: ./data/yjs
+    snapshotInterval: 3600000
+
+performance:
+  database:
+    enabled: true
+    slowQueryMs: 120
+    logAllQueries: false
+  maintenance:
+    enabled: true
+    intervalMs: 1800000
+    snapshotRetention: 5
+    tokenGraceMs: 300000
+    assetOrphanMaxAgeMs: 86400000

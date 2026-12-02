@@ -1,17 +1,41 @@
-version: "3.8"
 services:
   core:
     build: .
-    image: constella-core-api:latest
+    image: constella-core-api:1.4.2
+    restart: unless-stopped
+    init: true
     ports:
-      - "3000:3000"
+      - "${PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       PORT: 3000
-      API_PREFIX: /api/v1
-      JWT_SECRET: change_this_secret
+      API_PREFIX: ${API_PREFIX:-/api/v1}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env to a random value of at least 32 characters}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-30d}
+      CORS_ORIGIN: ${CORS_ORIGIN:?Set CORS_ORIGIN in .env to the exact allowed browser origins}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      CONSTELLA_USER_CONFIG_DIR: /var/lib/constella/config
     volumes:
-      - ./data/yjs:/usr/src/app/data/yjs
-      - ./config:/usr/src/app/config
-      - ./uploads:/usr/src/app/uploads
-      - ./logs:/usr/src/app/logs
+      - sqlite-data:/usr/src/app/data/db
+      - yjs-data:/usr/src/app/data/yjs
+      - uploads-data:/usr/src/app/uploads
+      - logs-data:/usr/src/app/logs
+      - runtime-config:/var/lib/constella/config
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  sqlite-data:
+  yjs-data:
+  uploads-data:
+  logs-data:
+  runtime-config:

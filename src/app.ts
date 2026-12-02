@@ -43,6 +43,7 @@ app.use(cors({
 }));
 
 // Request parsing
+app.use(`${config.apiPrefix}/rooms/:id/snapshots`, express.json({ limit: '10mb' }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 

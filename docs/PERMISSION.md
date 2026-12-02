@@ -120,6 +120,11 @@
 1. 非成员不可获取 Relay Token。
 2. Token 中包含 `role` 和 `can_write`。
 3. `can_write` 由角色能力 (`can_edit`) 决定。
+4. 握手会重新读取当前成员权限，不信任旧 token 中较高的角色。成员移除或能力下降时立即禁止该房间该成员全部旧连接写入并关闭连接。viewer 重连只读，已移除成员返回 403；旧 `PUT /permissions` 同样走此处理。
+
+### 9. 持久化快照
+
+列表与详情要求 `can_view`（owner/admin/editor/viewer）；创建、恢复、删除要求 `can_manage_snapshots`（owner/admin）。恢复由服务端读取快照并在一次 Yjs transaction 中替换节点和连线，等待持久化完成后响应。前端的可见/禁用状态不能代替服务端权限检查。快照不属于当前房间时返回 404，不泄露其他房间状态。
 
 ---
 
@@ -140,6 +145,11 @@
 | `/api/v1/rooms/:id/members/:memberId/transfer-ownership` | POST   | 需要 | owner                         |
 | `/api/v1/rooms/:id/settings`                             | PATCH  | 需要 | owner/admin（安全项仅 owner） |
 | `/api/v1/rooms/:id/relay-token`                          | POST   | 需要 | 成员                          |
+| `/api/v1/rooms/:id/snapshots`                            | GET    | 需要 | owner/admin/editor/viewer      |
+| `/api/v1/rooms/:id/snapshots`                            | POST   | 需要 | owner/admin                    |
+| `/api/v1/rooms/:id/snapshots/:snapshotId`                | GET    | 需要 | owner/admin/editor/viewer      |
+| `/api/v1/rooms/:id/snapshots/:snapshotId`                | DELETE | 需要 | owner/admin                    |
+| `/api/v1/rooms/:id/snapshots/:snapshotId/restore`        | POST   | 需要 | owner/admin                    |
 | `/api/v1/rooms/:id`                                      | DELETE | 需要 | owner                         |
 
 说明：

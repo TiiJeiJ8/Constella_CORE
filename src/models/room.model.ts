@@ -183,6 +183,7 @@ export class RoomModel {
             await db.query('DELETE FROM room_invitations WHERE room_id = $1', [id]);
             await db.query('DELETE FROM room_join_requests WHERE room_id = $1', [id]);
             await db.query('DELETE FROM room_audit_logs WHERE room_id = $1', [id]);
+            await db.query('DELETE FROM room_todos WHERE room_id = $1', [id]);
             await db.query('DELETE FROM room_members WHERE room_id = $1', [id]);
             await db.query('DELETE FROM room_documents WHERE room_id = $1', [id]);
 
