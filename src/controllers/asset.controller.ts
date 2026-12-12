@@ -6,7 +6,7 @@ import { successResponse, errorResponse } from '../utils/response';
 import { RoomMemberModel } from '../models/roomMember.model';
 import { RoomRole } from '../types/database';
 import logger from '../config/logger';
-import sharp from 'sharp';
+import { loadSharp } from '../utils/sharp';
 
 const UPLOAD_BASE_DIR = path.join(process.cwd(), 'uploads');
 const ASSETS_DIR = path.join(UPLOAD_BASE_DIR, 'assets');
@@ -92,7 +92,7 @@ export class AssetController {
             try {
                 const [buffer, dimensions] = await Promise.all([
                     fs.readFile(filePath),
-                    sharp(filePath, { failOn: 'none' }).metadata()
+                    loadSharp().then(sharp => sharp(filePath, { failOn: 'none' }).metadata())
                 ]);
                 metadata.originalHash ||= createHash('sha256').update(buffer).digest('hex');
                 metadata.originalWidth ||= dimensions.width;
@@ -111,6 +111,7 @@ export class AssetController {
         try {
             await fs.access(previewFile);
             try {
+                const sharp = await loadSharp();
                 const dimensions = await sharp(previewFile, { failOn: 'none' }).metadata();
                 metadata.previewWidth ||= dimensions.width;
                 metadata.previewHeight ||= dimensions.height;
@@ -125,6 +126,7 @@ export class AssetController {
             // Generate lazily for assets that predate preview support.
         }
         try {
+            const sharp = await loadSharp();
             const pipeline = sharp(filePath, { failOn: 'none' }).rotate().resize({
                 width: 1600,
                 height: 1600,
@@ -239,6 +241,7 @@ export class AssetController {
             };
             if (this.isPreviewable(file.mimetype, fileName)) {
                 try {
+                    const sharp = await loadSharp();
                     const dimensions = await sharp(filePath, { failOn: 'none' }).metadata();
                     metadata.originalWidth = dimensions.width;
                     metadata.originalHeight = dimensions.height;

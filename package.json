@@ -44,10 +44,11 @@
     "morgan": "^1.10.0",
     "multer": "^2.0.2",
     "sharp": "^0.35.6",
-    "uuid": "^13.0.0",
     "winston": "^3.11.0",
     "ws": "^8.19.0",
-    "y-websocket": "^3.0.0"
+    "yjs": "13.6.33",
+    "y-protocols": "1.0.7",
+    "lib0": "0.2.120"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -63,7 +64,6 @@
     "@types/multer": "^2.0.0",
     "@types/node": "^20.19.28",
     "@types/supertest": "^6.0.3",
-    "@types/uuid": "^10.0.0",
     "@types/ws": "^8.18.1",
     "@typescript-eslint/eslint-plugin": "^6.15.0",
     "@typescript-eslint/parser": "^6.15.0",
@@ -78,7 +78,8 @@
     "supertest": "^7.2.2",
     "ts-jest": "^29.1.1",
     "ts-node": "^10.9.2",
-    "typescript": "^5.3.3"
+    "typescript": "^5.3.3",
+    "y-websocket": "^3.0.0"
   },
   "engines": {
     "node": ">=20.19.0 || >=22.12.0",

@@ -8,6 +8,8 @@ import logger from '../config/logger';
  * YJS 持久化接口
  */
 export interface IPersistence {
+    /** Resolves only after the configured persistence is usable. */
+    waitUntilReady?(): Promise<void>;
     /**
      * 获取文档的持久化状态
      */
@@ -39,6 +41,8 @@ export interface IPersistence {
  */
 export class MemoryPersistence implements IPersistence {
     private docs: Map<string, Y.Doc> = new Map();
+
+    async waitUntilReady(): Promise<void> {}
 
     async getYDoc(docName: string): Promise<Y.Doc> {
         if (!this.docs.has(docName)) {
@@ -146,6 +150,10 @@ export class LevelDBPersistence implements IPersistence {
         if (this.openError) {
             throw this.openError;
         }
+    }
+
+    async waitUntilReady(): Promise<void> {
+        await this.ensureOpen();
     }
 
     private getUpdateKey(docName: string, index: number): string {
