@@ -139,6 +139,34 @@ test('restore is authorized on the server and broadcasts through the custom WebS
     expect((await request(app).get(`/api/v1/rooms/${roomId}/snapshots/${id}`).set('Authorization', auth(owner))).status).toBe(404);
 });
 
+test('independent editor clients exchange canvas updates and presence in both directions', async () => {
+    const ownerClient = await client(owner);
+    const editorClient = await client(editor);
+    const ownerNode = new Y.Map<any>([['x', 140], ['y', 220]]);
+
+    ownerClient.doc.getMap('nodes').set('node-from-owner', ownerNode);
+    await waitFor(() => editorClient.doc.getMap('nodes').has('node-from-owner'));
+
+    const joinedNode = editorClient.doc.getMap('nodes').get('node-from-owner') as Y.Map<any>;
+    joinedNode.set('x', 360);
+    editorClient.doc.getMap('edges').set('edge-from-editor', new Y.Map([['label', 'shared']]));
+    await waitFor(() => {
+        const replicatedNode = ownerClient.doc.getMap('nodes').get('node-from-owner') as Y.Map<any> | undefined;
+        return replicatedNode?.get('x') === 360 && ownerClient.doc.getMap('edges').has('edge-from-editor');
+    });
+
+    ownerClient.provider.awareness.setLocalStateField('user', { id: owner.user.id, name: 'Owner client' });
+    editorClient.provider.awareness.setLocalStateField('user', { id: editor.user.id, name: 'Editor client' });
+    await waitFor(() => {
+        const ownerSeesEditor = [...ownerClient.provider.awareness.getStates().values()].some(state => state.user?.id === editor.user.id);
+        const editorSeesOwner = [...editorClient.provider.awareness.getStates().values()].some(state => state.user?.id === owner.user.id);
+        return ownerSeesEditor && editorSeesOwner;
+    });
+
+    expect((ownerClient.doc.getMap('nodes').get('node-from-owner') as Y.Map<any>).get('x')).toBe(360);
+    expect(editorClient.doc.getMap('edges').has('edge-from-editor')).toBe(true);
+});
+
 test('offline edits merge after reconnect and survive a LevelDB restart', async () => {
     const left = await client(owner);
     const right = await client(admin);

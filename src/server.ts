@@ -8,41 +8,80 @@ import { startDatabaseMaintenance } from './maintenance';
 import { RefreshTokenModel } from './models/refreshToken.model';
 import { createServer } from 'http';
 
-function reportLifecycle(type: 'ready' | 'failed', detail: Record<string, unknown>) {
-    if (!process.send || !process.connected) return;
-    process.send({ type: `constella-backend-${type}`, generation: process.env.CONSTELLA_BACKEND_GENERATION, ...detail });
-}
+import { onStopRequest, reportLifecycle } from './lifecycle';
 
 const startServer = async () => {
+    let stopping = false;
+    let failed = false;
+    let server: ReturnType<typeof createServer> | undefined;
+    let persistence: ReturnType<typeof createPersistence> | undefined;
+    let yjsServer: YjsWebSocketServer | undefined;
+    let maintenance: ReturnType<typeof startDatabaseMaintenance> | undefined;
+    let initialized!: () => void;
+    const startupDone = new Promise<void>(resolve => { initialized = resolve; });
+
+    async function shutdown(reason: string) {
+        if (stopping) return;
+        stopping = true;
+        logger.info(`${reason} received, closing server gracefully`);
+        const timeout = setTimeout(() => {
+            logger.error('Forced shutdown after timeout');
+            process.exit(1);
+        }, 10000);
+        await startupDone;
+        const httpClosed = new Promise<void>(resolve => {
+            if (server?.listening) server.close(() => resolve());
+            else resolve();
+        });
+        setYjsWebSocketServer(null);
+        for (const close of [
+            () => maintenance?.stop(),
+            () => yjsServer ? yjsServer.close() : persistence?.close(),
+            () => stopLanDiscoveryPublisher(),
+            () => httpClosed,
+            () => db.close(),
+        ]) {
+            try { await close(); }
+            catch (error) { failed = true; logger.error('Shutdown cleanup failed:', error); }
+        }
+        clearTimeout(timeout);
+        if (!failed) reportLifecycle('stopped');
+        setImmediate(() => process.exit(failed ? 1 : 0));
+    }
+    onStopRequest(reason => { void shutdown(reason); });
     try {
         logger.info('Initializing database connection...');
         await db.initialize();
+        if (stopping) return;
         await RefreshTokenModel.migratePlaintextTokens();
+        if (stopping) return;
         logger.info('Database connection established');
 
-        const server = createServer(app);
+        const listener = server = createServer(app);
 
         logger.info('Initializing YJS WebSocket server...');
-        const yjsPersistence = createPersistence(config.yjs.persistence.type, {
+        persistence = createPersistence(config.yjs.persistence.type, {
             leveldbPath: config.yjs.persistence.leveldbPath,
             fallbackToMemoryOnLock: config.env === 'development',
         });
-        await yjsPersistence.waitUntilReady?.();
-        const yjsServer = new YjsWebSocketServer(server, {
+        await persistence.waitUntilReady?.();
+        if (stopping) return;
+        yjsServer = new YjsWebSocketServer(server, {
             path: config.websocket.path,
             pingInterval: config.websocket.pingInterval,
-            persistence: yjsPersistence,
+            persistence,
         });
         setYjsWebSocketServer(yjsServer);
         logger.info(`YJS WebSocket server initialized at ${config.websocket.path}`);
         await new Promise<void>((resolve, reject) => {
             const onError = (error: Error) => reject(error);
-            server.once('error', onError);
-            server.listen(config.port, '0.0.0.0', () => {
-                server.removeListener('error', onError);
+            listener.once('error', onError);
+            listener.listen(config.port, '0.0.0.0', () => {
+                listener.removeListener('error', onError);
                 resolve();
             });
         });
+        if (stopping) return;
         const address = server.address();
         const port = address && typeof address === 'object' ? address.port : config.port;
         logger.info(`Server is running on port ${port}`);
@@ -55,31 +94,7 @@ const startServer = async () => {
             instanceId: metadata.instanceId, serverName: metadata.serverName, version: metadata.version,
         });
         startLanDiscoveryPublisher(port);
-        const maintenance = startDatabaseMaintenance();
-
-        let shuttingDown = false;
-        const gracefulShutdown = async (signal: string) => {
-            if (shuttingDown) return;
-            shuttingDown = true;
-            logger.info(`${signal} received, closing server gracefully`);
-            const timeout = setTimeout(() => {
-                logger.error('Forced shutdown after timeout');
-                process.exit(1);
-            }, 10000);
-            // HTTP close waits for upgraded sockets, so stop WebSockets before awaiting it.
-            const httpClosed = new Promise<void>(resolve => server.close(() => resolve()));
-            let failed = false;
-            maintenance.stop();
-            for (const close of [() => yjsServer.close(), () => stopLanDiscoveryPublisher(), () => httpClosed, () => db.close()]) {
-                try { await close(); }
-                catch (error) { failed = true; logger.error('Shutdown cleanup failed:', error); }
-            }
-            clearTimeout(timeout);
-            process.exit(failed ? 1 : 0);
-        };
-
-        process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-        process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+        maintenance = startDatabaseMaintenance();
 
         process.on('unhandledRejection', (reason: Error) => {
             logger.error('Unhandled Rejection:', reason);
@@ -93,7 +108,10 @@ const startServer = async () => {
     } catch (error) {
         logger.error('Failed to start server:', error);
         reportLifecycle('failed', { code: (error as NodeJS.ErrnoException)?.code || 'STARTUP_FAILED' });
-        process.exit(1);
+        failed = true;
+        void shutdown('startup failure');
+    } finally {
+        initialized();
     }
 };
 

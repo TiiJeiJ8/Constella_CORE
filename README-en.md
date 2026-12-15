@@ -6,16 +6,20 @@ Backend service for Constella collaboration, including authentication, room mana
 
 ## Version
 
-- Current server version: `1.4.2`
+- See `version` in [package.json](./package.json) for the source version. This README describes the current branch, not necessarily the latest release.
 
 ## Runtime Requirements
 
-- Node.js: `22.12.0` (This applies to standalone server deployment; the Electron desktop app bundles its own Node runtime)
-- npm: `>=9`
+| Deployment | Runtime |
+| --- | --- |
+| Standalone server | Node.js `22.12.0` and npm `>=9` |
+| Docker | Node.js `22.12.0` inside the image |
+| Desktop development | System Node.js |
+| Default Windows x64 desktop build | Electron `45.7.0` runs the backend in a `utilityProcess` using its built-in Node.js runtime. No separate installation is needed. |
 
 > [!NOTE]
 > Since `v1.0.0`, the legacy `pkg`/`exe` packaging path is removed.
-> Deploy and run JS runtime artifacts (`dist/`, `config/`, production dependencies) with Node.js.
+> For standalone deployments, install Node.js on the host and provide `dist/`, `config/` and production dependencies.
 
 ## Current Capabilities
 
@@ -29,6 +33,12 @@ Backend service for Constella collaboration, including authentication, room mana
 - Persistent snapshot listing, creation, retrieval, deletion, and server-authorized restore/sync
 - LAN discovery publisher (Bonjour/mDNS)
 - Database maintenance tasks (snapshots/tokens/orphan assets)
+
+## Service Lifecycle
+
+The embedded backend runs in a separate process. It reports readiness, the actual port and an instance ID to the desktop app only after storage and collaboration have initialized and HTTP is listening. The home screen uses this identity to recognize multiple addresses for the same service. Failed starts can be retried manually.
+
+During graceful shutdown, the server stops accepting connections and running maintenance tasks, closes collaboration sessions, finishes persisting Yjs data, stops LAN announcements and releases network and database resources. Standalone deployments require neither Electron nor a parent process.
 
 ## Data & Persistence (Current)
 
@@ -113,7 +123,13 @@ Stop writes with `docker compose stop core` before copying the SQLite, Yjs, uplo
 
 mDNS publishing through Docker Desktop or a bridge network usually does not reach the host LAN. Clients can enter the host IP and port or a reverse-proxy HTTPS URL manually. Internet deployments need an HTTPS/WSS reverse proxy that forwards `/api/v1`, `/ws`, and `/uploads`.
 
-## Key Scripts
+## Upgrading and Compatibility
+
+### Desktop runtime change
+
+The default desktop build no longer bundles a separate `node.exe`. This runtime change preserves HTTP, WebSocket and storage formats. No manual database conversion is required. Production CORS and JWT configuration requirements still apply to self-hosted servers and Docker deployments.
+
+Before upgrading, stop the service and back up SQLite, LevelDB, uploads, configuration and the active JWT secret together. The desktop app keeps `backend/` and `config.local.yaml` in its user data directory. Backing up only the installation directory is not enough.
 
 ### 1.4.2 Upgrade and Compatibility
 
@@ -124,7 +140,7 @@ mDNS publishing through Docker Desktop or a bridge network usually does not reac
 - Membership removal or capability downgrade closes all existing room connections for the affected member. Reconnection checks current permissions.
 - CI builds (including type checks) and runs Jest on Node 20.19.0 / 22.12.0. Docker uses Node 22.12.0.
 
-### Development and Regression Commands
+## Key Scripts
 
 - `npm run dev` - development server using persistent SQLite at `data/constella-dev.db`
 - `npm run dev:sqlite` - explicit compatibility command for the same SQLite configuration

@@ -298,7 +298,8 @@ const corsOrigin = process.env.CORS_ORIGIN || yamlConfig.cors?.origin;
 const allowedOrigins = (corsOrigin || 'http://localhost:5173,http://localhost:3000')
     .split(',').map(origin => origin.trim()).filter(Boolean);
 if (process.env.NODE_ENV === 'production') {
-    if (!corsOrigin && !process.env.CONSTELLA_BUNDLED_NODE) {
+    const desktop = ['node', 'utility'].includes(process.env.CONSTELLA_DESKTOP_RUNTIME || '');
+    if (!corsOrigin && !desktop) {
         throw new Error('CORS_ORIGIN must specify exact allowed browser origins in production.');
     }
     if (!allowedOrigins.length || allowedOrigins.some(origin => {
