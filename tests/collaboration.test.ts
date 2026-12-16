@@ -241,6 +241,9 @@ test('member removal closes existing connections and denies stale-token handshak
     const member = await RoomMemberModel.findByRoomAndUser(roomId, viewer.user.id);
     expect((await request(app).delete(`/api/v1/rooms/${roomId}/members/${member!.id}`).set('Authorization', auth(owner))).status).toBe(200);
     await waitFor(() => closed);
+    const members = await request(app).get('/api/v1/rooms/' + roomId + '/members').set('Authorization', auth(viewer));
+    expect(members.status).toBe(403);
+    expect(members.body.data).toBe('ROOM_ACCESS_DENIED');
     const status = await new Promise<number>((resolve, reject) => {
         const socket = new WebSocket(`${origin}/${roomId}?token=${memberClient.token}&protocol=1`);
         socket.on('unexpected-response', (_request, response) => { const code = response.statusCode!; response.resume(); socket.terminate(); resolve(code); });

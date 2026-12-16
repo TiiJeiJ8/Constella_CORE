@@ -565,7 +565,7 @@ export class RoomService {
         try {
             const requesterRole = await this.getUserRole(roomId, requesterId);
             if (!requesterRole) {
-                throw new AppError('Access denied', 403);
+                throw new AppError('Access denied', 403, ROOM_ERRORS.ACCESS_DENIED);
             }
 
             const members = await RoomMemberModel.findByRoomId(roomId);
