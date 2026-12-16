@@ -7,7 +7,57 @@ import { config } from '../src/config';
 import { RefreshTokenModel } from '../src/models/refreshToken.model';
 import { password, register } from './helpers';
 import { cleanupTest } from './setup';
+import fs from 'fs';
+import path from 'path';
+import { spawnSync } from 'child_process';
 afterAll(cleanupTest);
+
+test('authenticated identity binds a persistent service to the verified account', async () => {
+    expect((await request(app).get('/api/v1/auth/identity')).status).toBe(401);
+    const first = await register();
+    const second = await register();
+    const readIdentity = (token: string) => request(app).get('/api/v1/auth/identity').set('Authorization', `Bearer ${token}`);
+    const identity = await readIdentity(first.access_token);
+    expect(identity.status).toBe(200);
+    expect(identity.body.data.userId).toBe(first.user.id);
+    expect(identity.body.data.serviceId).toMatch(/^[0-9a-f-]{36}$/);
+    const anotherAccount = await readIdentity(second.access_token);
+    expect(anotherAccount.body.data.serviceId).toBe(identity.body.data.serviceId);
+    expect(anotherAccount.body.data.userId).not.toBe(identity.body.data.userId);
+    await db.close();
+    await db.initialize();
+    expect((await readIdentity(first.access_token)).body.data).toEqual(identity.body.data);
+});
+
+test('a copied deployment receives a new service identity through the explicit offline rotation command', async () => {
+    const account = await register();
+    const readIdentity = () => request(app).get('/api/v1/auth/identity').set('Authorization', `Bearer ${account.access_token}`);
+    const original = (await readIdentity()).body.data;
+    const database = config.database.sqlite.filepath;
+    if (!database) throw new Error('The isolated test database is required');
+    const clone = path.join(path.dirname(database), 'clone-service.db');
+    try {
+        await db.close();
+        fs.copyFileSync(database, clone);
+        config.database.sqlite.filepath = clone;
+        await db.initialize();
+        expect((await readIdentity()).body.data).toEqual(original);
+        await db.close();
+        const refused = spawnSync(process.execPath, ['scripts/rotate-service-identity.cjs', '--database', clone], { encoding: 'utf8' });
+        expect(refused.status).not.toBe(0);
+        const rotated = spawnSync(process.execPath, ['scripts/rotate-service-identity.cjs', '--database', clone, '--confirm-new-service'], { encoding: 'utf8' });
+        expect(rotated.status).toBe(0);
+        await db.initialize();
+        const replaced = (await readIdentity()).body.data;
+        expect(replaced.userId).toBe(original.userId);
+        expect(replaced.serviceId).not.toBe(original.serviceId);
+    } finally {
+        await db.close();
+        config.database.sqlite.filepath = database;
+        await db.initialize();
+    }
+    expect((await readIdentity()).body.data).toEqual(original);
+});
 
 test('username login and legacy email alias keep the authentication contract', async () => {
     const account = await register();

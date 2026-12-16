@@ -1,7 +1,10 @@
 import { Router } from 'express';
 import authController from '../controllers/auth.controller';
+import { authenticateToken } from '../middleware/auth';
 
 const router = Router();
+
+router.get('/identity', authenticateToken, (req, res, next) => authController.identity(req, res, next));
 
 /**
  * POST /api/v1/auth/register

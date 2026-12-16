@@ -3,11 +3,27 @@ import { authService } from '../services/auth.service';
 import { successResponse, errorResponse } from '../utils/response';
 import { AUTH_ERRORS } from '../constants/errorCodes';
 import logger from '../config/logger';
+import { getServiceIdentity } from '../config/serviceIdentity';
+import { UserModel } from '../models/user.model';
 
 /**
  * 认证控制器
  */
 export class AuthController {
+    async identity(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const user = req.user && await UserModel.findById(req.user.userId);
+            if (!user) {
+                res.status(401).json(errorResponse('Authenticated user is unavailable', 401, AUTH_ERRORS.AUTH_USER_NOT_FOUND));
+                return;
+            }
+            res.setHeader('Cache-Control', 'no-store');
+            res.status(200).json(successResponse({ serviceId: await getServiceIdentity(), userId: user.id }, 'Identity verified'));
+        } catch (error) {
+            next(error);
+        }
+    }
+
     /**
      * 用户注册
      * POST /api/v1/auth/register

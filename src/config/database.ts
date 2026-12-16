@@ -61,6 +61,7 @@ class MemoryStore {
         this.tables.set('room_invitations', new Map());
         this.tables.set('room_join_requests', new Map());
         this.tables.set('room_audit_logs', new Map());
+        this.tables.set('service_identity', new Map([['primary', { id: 'primary', service_id: randomUUID() }]]));
     }
 
     /**
@@ -450,6 +451,11 @@ class SQLiteStore {
         try {
             // 创建表 - 基于当前模型定义
             this.db.exec(`
+                CREATE TABLE IF NOT EXISTS service_identity (
+                    id TEXT PRIMARY KEY CHECK (id = 'primary'),
+                    service_id TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY,
                     email TEXT UNIQUE NOT NULL,
@@ -573,6 +579,7 @@ class SQLiteStore {
                 );
             `);
 
+            this.db.prepare('INSERT OR IGNORE INTO service_identity (id, service_id) VALUES (?, ?)').run('primary', randomUUID());
             this.initialized = true;
             logger.info('SQLite database tables created successfully');
         } catch (error) {
