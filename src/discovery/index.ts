@@ -1,4 +1,6 @@
 import os from 'os';
+import { existsSync, readFileSync } from 'fs';
+import path from 'path';
 import { randomUUID } from 'crypto';
 import Bonjour, { Service } from 'bonjour-service';
 import logger from '../config/logger';
@@ -6,10 +8,16 @@ import { config } from '../config';
 
 const DISCOVERY_TYPE = 'constella';
 const DISCOVERY_PROTOCOL = 'tcp';
-const DEFAULT_VERSION = '1.0.1';
+// Direct Node and Docker launches do not set npm_package_version.
+function packageVersion(): string {
+    const manifest = path.resolve(__dirname, '../package.json');
+    const file = existsSync(manifest) ? manifest : path.resolve(__dirname, '../../package.json');
+    return JSON.parse(readFileSync(file, 'utf8')).version || 'unknown';
+}
+
 const instanceId = process.env.CONSTELLA_INSTANCE_ID || randomUUID();
 const serverName = process.env.CONSTELLA_SERVER_NAME?.trim() || os.hostname();
-const serverVersion = process.env.CONSTELLA_VERSION || process.env.npm_package_version || DEFAULT_VERSION;
+const serverVersion = process.env.CONSTELLA_VERSION || process.env.npm_package_version || packageVersion();
 
 let bonjour: Bonjour | null = null;
 let publishedService: Service | null = null;

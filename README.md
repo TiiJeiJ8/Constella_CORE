@@ -1,12 +1,16 @@
+<div align="center">
+
 # Constella Server
 
-Constella 的后端服务，负责认证、房间与权限、资源管理、局域网发现发布，以及 Yjs 协作中继。
+为 Constella 工作区提供账号认证、房间权限、资源管理、局域网发现与 Yjs 实时协作。
 
-[English](./README-en.md) | [前端](https://github.com/TiiJeiJ8/Constella)
+[快速开始](#快速开始) · [Docker](#docker) · [升级与兼容](#升级与兼容) · [API](docs/API.md) · [前端](https://github.com/TiiJeiJ8/Constella) · [English](README-en.md)
+
+</div>
 
 ## 版本
 
-- 源码版本：以 [package.json](./package.json) 的 `version` 为准。本文介绍当前分支，不代表已发布版本。
+本分支对应 [Constella Server 1.5.0](./package.json)。客户端与服务端一起升级后，可按服务和账号区分个人 AI 设置。
 
 ## 运行要求
 
@@ -48,7 +52,8 @@ Constella 的后端服务，负责认证、房间与权限、资源管理、局�
 ## API 与网络基础
 
 - HTTP 基础地址：`http://<host>:<port>/api/v1`
-- 健康检查：`GET /api/v1/health`
+- 健康检查：`GET /api/v1/health`。构建时将版本写入 `dist/package.json`，独立部署应复制完整的 `dist/` 目录。
+- 登录身份：[`GET /api/v1/auth/identity`](./docs/API.md)，携带 Bearer 访问令牌，返回 `serviceId` 和 `userId`。
 - Yjs WebSocket 默认路径：`/ws`
 
 ## 配置加载规则
@@ -124,6 +129,20 @@ docker compose logs --tail=100 core
 Docker Desktop 和 bridge 网络下的 mDNS 广播通常无法直接到达宿主局域网。客户端可手动填写服务器的宿主 IP 与端口，或反向代理的 HTTPS 地址。公网部署需由反向代理提供 HTTPS/WSS，并转发 `/api/v1`、`/ws` 与 `/uploads`。
 
 ## 升级与兼容
+
+### 1.5.0 服务身份与个人 AI 设置
+
+首次启动会在 SQLite 中自动创建 `service_identity` 表并保存服务标识，现有房间可直接打开。升级、恢复备份或迁移原服务时保留同一份数据库。`memory` 模式的服务标识随进程重建。客户端在登录后核实服务和账号，无法核实时请先升级服务，再到「设置 → AI 供应商」重新核实身份。
+
+模型目录和文字生成由客户端直连用户选择的供应商，费用按供应商规则计算。Core 负责身份、房间权限和已采纳节点的协作同步。管理员无需在此服务配置模型或 AI Key。Web 端还需要供应商允许浏览器跨域访问。
+
+**从数据库副本另建独立服务**时，副本也会继承原标识。仅在副本上执行以下操作。若来自旧版，先用新版启动副本一次以建表。停止副本服务并备份，确认数据库路径后，在有依赖的服务端源码目录运行 [轮换脚本](./scripts/rotate-service-identity.cjs)。
+
+```bash
+node scripts/rotate-service-identity.cjs --database /path/to/clone/constella.db --confirm-new-service
+```
+
+重启副本并重新登录，为新服务配置个人连接。原服务升级或搬迁时保留原标识。
 
 ### 桌面运行时调整
 

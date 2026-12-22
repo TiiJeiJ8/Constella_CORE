@@ -1,12 +1,12 @@
 {
   "name": "constella-core-api",
-  "version": "1.4.4",
+  "version": "1.5.0",
   "description": "Enterprise-grade backend API built with Node.js and TypeScript",
   "main": "dist/server.js",
   "scripts": {
     "dev": "nodemon --exec ts-node src/server.ts",
     "dev:sqlite": "cross-env NODE_ENV=development-sqlite nodemon --exec ts-node src/server.ts",
-    "build": "tsc && node -e \"require('fs').writeFileSync('dist/package.json', JSON.stringify({type: 'commonjs'}, null, 2))\"",
+    "build": "tsc && node -e \"require('fs').writeFileSync('dist/package.json', JSON.stringify({type: 'commonjs', version: require('./package.json').version}, null, 2))\"",
     "start": "node dist/server.js",
     "start:prod": "cross-env NODE_ENV=production node dist/server.js",
     "test": "jest",

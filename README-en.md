@@ -1,12 +1,16 @@
+<div align="center">
+
 # Constella Server
 
-Backend service for Constella collaboration, including authentication, room management, assets, LAN discovery publishing, and Yjs relay.
+Run your own Constella workspace with accounts, rooms, shared assets, LAN discovery and real-time editing through Yjs.
 
-[中文](./README.md) | [Frontend](https://github.com/TiiJeiJ8/Constella)
+[Quick start](#quick-start) · [Docker](#docker) · [Upgrading](#upgrading-and-compatibility) · [API](docs/API.md) · [Frontend](https://github.com/TiiJeiJ8/Constella) · [简体中文](README.md)
+
+</div>
 
 ## Version
 
-- See `version` in [package.json](./package.json) for the source version. This README describes the current branch, not necessarily the latest release.
+This branch targets [Constella Server 1.5.0](./package.json). Upgrade the client and server together to scope personal AI settings to each service and account.
 
 ## Runtime Requirements
 
@@ -48,7 +52,8 @@ During graceful shutdown, the server stops accepting connections and running mai
 ## API / Network Basics
 
 - HTTP base: `http://<host>:<port>/api/v1`
-- Health: `GET /api/v1/health`
+- Health check via `GET /api/v1/health`. Deploy the full `dist/` directory, including the version written to `dist/package.json` at build time.
+- [`GET /api/v1/auth/identity`](./docs/API.md) accepts a Bearer access token and returns `serviceId` and `userId`.
 - Yjs websocket default path: `/ws`
 
 ## Config Loading Rule
@@ -124,6 +129,20 @@ Stop writes with `docker compose stop core` before copying the SQLite, Yjs, uplo
 mDNS publishing through Docker Desktop or a bridge network usually does not reach the host LAN. Clients can enter the host IP and port or a reverse-proxy HTTPS URL manually. Internet deployments need an HTTPS/WSS reverse proxy that forwards `/api/v1`, `/ws`, and `/uploads`.
 
 ## Upgrading and Compatibility
+
+### Service identity and personal AI settings in 1.5.0
+
+On first startup, SQLite creates the `service_identity` table and persists a service ID automatically. Existing rooms open directly. Keep the same database when upgrading, restoring or moving the original service. In `memory` mode the ID lasts for one process. Clients verify the service and account after login. If verification fails on an older server, upgrade it and verify again under Settings → AI providers.
+
+Clients contact the selected provider directly for model discovery and text generation. Provider fees may apply. Core handles identity, room permissions and synchronization of accepted nodes. All model and key configuration lives on the client. Browser clients also need the provider to allow cross-origin requests.
+
+**When creating an independent service from a database copy**, the copy inherits the original ID. Run these steps only on the clone. If the copy predates this feature, start it once on the new version to create the table. Stop the clone, back it up, confirm the database path and run the [rotation script](./scripts/rotate-service-identity.cjs) from the server source directory with dependencies installed.
+
+```bash
+node scripts/rotate-service-identity.cjs --database /path/to/clone/constella.db --confirm-new-service
+```
+
+Restart the clone, sign in again and configure personal connections for the new service. Keep the original ID for an upgrade or relocation.
 
 ### Desktop runtime change
 

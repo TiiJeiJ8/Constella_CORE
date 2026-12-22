@@ -37,6 +37,23 @@
 前端应根据 `data` 字段中的错误码进行多语言映射，不应直接显示 `message` 字段内容。
 
 ## 认证
+### GET /api/v1/auth/identity
+
+1.5.0 起，客户端使用 `Authorization: Bearer <access_token>` 核实当前登录身份。成功响应为 HTTP 200，带 `Cache-Control: no-store`。
+
+```json
+{
+  "code": 200,
+  "message": "Identity verified",
+  "data": {
+    "serviceId": "<service-id>",
+    "userId": "<user-id>"
+  }
+}
+```
+
+`serviceId` 来自 SQLite 的 `service_identity` 记录，在内存模式下仅本次进程有效。`userId` 为当前用户的 ID。客户端使用这对标识区分个人配置，房间访问仍按成员权限校验。访问令牌缺失、无效、过期或账号已失效时返回 HTTP 401。独立克隆的处理见[升级说明](../README.md)。
+
 ### POST /api/v1/auth/register
 注册新用户
 
