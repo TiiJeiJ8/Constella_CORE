@@ -66,23 +66,23 @@ The server reads configuration from `CONSTELLA_CONFIG_DIR`, or from `config/` un
 
 To prevent token forgery risks, the server no longer uses any hardcoded fallback JWT secret.
 
-JWT secret resolution priority:
+JWT secret resolution:
 
-1. `JWT_SECRET` environment variable
-2. `jwt.secret` in YAML config
-3. user local runtime config `config.local.yaml`
-4. if all above are missing or unsafe: generate a random secret on first run and persist it in user config
+1. The Electron desktop app obtains a secret from `safeStorage`.
+2. Standalone and Docker deployments use `JWT_SECRET_FILE` or `JWT_SECRET`.
+3. Local development generates an in-memory random secret when neither environment variable is set.
 
-Default write path on Windows:
+Windows desktop storage path:
 
-- `%APPDATA%/Constella/config.local.yaml`
+- `%APPDATA%/Constella/jwt-key-v1.json` (encrypted with Windows DPAPI through Electron `safeStorage`)
 
-You can override the local config directory via `CONSTELLA_USER_CONFIG_DIR`.
+The local config directory can be overridden with `CONSTELLA_USER_CONFIG_DIR`.
 
 Notes:
 
-- An explicitly supplied production `JWT_SECRET` must contain at least 32 characters and pass the unsafe-value check. Invalid values stop startup. A desktop distribution without an explicit secret still generates and persists its local random secret.
-- In production, if no valid secret is provided and local persistence fails, startup will fail.
+- A desktop app migrates the existing plaintext key from `config.local.yaml` into encrypted storage on first launch, preserving the key and existing sessions, then removes the plaintext value.
+- Production requires a valid secret of at least 32 characters from `JWT_SECRET_FILE` or `JWT_SECRET`. Invalid values, simultaneous sources, or a missing source stop startup.
+- Local development secrets exist only for the current process. Restarting the server requires users to sign in again. Set `JWT_SECRET` to retain sessions between development runs.
 - Placeholder values like `your_jwt_secret_key` and `your_jwt_secret_key_change_in_production` are treated as unsafe and rejected.
 - Test environment (`NODE_ENV=test`) still allows the testing secret to keep automated tests stable.
 
@@ -112,7 +112,9 @@ NODE_ENV=production node dist/server.js
 
 The Docker build and runtime stages use `node:22.12.0-bookworm-slim`. Compilation tools stay in build stages, while the final image contains production dependencies and runs as the `node` user. Compose provides one `core` service.
 
-Copy `.env.example` to `.env` in `server/` and set `JWT_SECRET` and `CORS_ORIGIN`. Generate a secret with `openssl rand -hex 32`. Both example values are empty, so Compose reports missing settings.
+Copy `.env.example` to `.env` in `server/` and set `JWT_SECRET` and `CORS_ORIGIN`. Generate a secret with `openssl rand -hex 48`. The example values are empty, so Compose reports missing settings.
+
+For a Docker Secret, save the secret in a protected host file, set `CONSTELLA_JWT_SECRET_PATH`, then run `docker compose -f docker-compose.yml -f docker-compose.secrets.yml up -d --build`. The overlay mounts the file read-only at `/run/secrets/constella_jwt` and sets `JWT_SECRET_FILE`. Do not set both `JWT_SECRET` and `JWT_SECRET_FILE`.
 
 ```bash
 docker compose up -d --build
@@ -148,7 +150,7 @@ Restart the clone, sign in again and configure personal connections for the new 
 
 The default desktop build no longer bundles a separate `node.exe`. This runtime change preserves HTTP, WebSocket and storage formats. No manual database conversion is required. Production CORS and JWT configuration requirements still apply to self-hosted servers and Docker deployments.
 
-Before upgrading, stop the service and back up SQLite, LevelDB, uploads, configuration and the active JWT secret together. The desktop app keeps `backend/` and `config.local.yaml` in its user data directory. Backing up only the installation directory is not enough.
+Before upgrading, stop the service and back up SQLite, LevelDB, uploads, configuration and the active JWT secret together. The desktop app keeps `backend/` and `jwt-key-v1.json` in its user data directory and migrates any legacy plaintext key from `config.local.yaml` on upgrade. Backing up only the installation directory is not enough.
 
 ### 1.4.2 Upgrade and Compatibility
 

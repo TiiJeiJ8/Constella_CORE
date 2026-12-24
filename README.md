@@ -68,21 +68,23 @@
 
 JWT 密钥优先级如下：
 
-1. 环境变量 `JWT_SECRET`
-2. YAML 配置中的 `jwt.secret`
-3. 用户本地运行时配置文件 `config.local.yaml`
-4. 若以上都不存在或不安全：首次启动自动生成随机密钥并写入用户目录
+1. 桌面端由 Electron `safeStorage` 提供的密钥
+2. 环境变量 `JWT_SECRET_FILE`
+3. 环境变量 `JWT_SECRET`
+4. YAML 配置中的 `jwt.secret`
+5. 本地开发进程内生成的随机密钥
 
 Windows 下默认写入路径：
 
-- `%APPDATA%/Constella/config.local.yaml`
+- `%APPDATA%/Constella/jwt-key-v1.json`
 
 可通过环境变量 `CONSTELLA_USER_CONFIG_DIR` 自定义本地配置目录。
 
 注意事项：
 
-- 生产环境显式提供的 `JWT_SECRET` 必须是至少 32 个字符的有效值，不安全的值会阻止启动。未显式提供密钥的桌面分发场景仍会生成并保存本地随机密钥。
-- 生产环境如果无法写入本地配置且又未提供有效密钥，服务会启动失败。
+- Windows 桌面端使用 DPAPI 保护 `jwt-key-v1.json`，旧版本 `config.local.yaml` 中的明文密钥会在首次启动时迁移并清除。
+- 生产环境通过 `JWT_SECRET_FILE` 或 `JWT_SECRET` 提供至少 32 个字符的有效值。不安全值、两个来源同时配置或来源缺失都会阻止启动。
+- 本地开发服务在进程内生成随机密钥，进程重启后需要重新登录。需要跨重启调试时显式提供 `JWT_SECRET`。
 - `your_jwt_secret_key`、`your_jwt_secret_key_change_in_production` 等占位符会被视为不安全并拒绝使用。
 - 测试环境（`NODE_ENV=test`）仍允许测试密钥，避免影响自动化测试。
 
@@ -112,7 +114,11 @@ NODE_ENV=production node dist/server.js
 
 `Dockerfile` 的构建和运行阶段均使用 `node:22.12.0-bookworm-slim`。编译工具留在构建阶段，运行镜像携带生产依赖并使用 `node` 用户启动。Compose 提供一个 `core` 服务。
 
-在 `server/` 中复制 `.env.example` 为 `.env`，填写 `JWT_SECRET` 和 `CORS_ORIGIN`。密钥可通过 `openssl rand -hex 32` 生成。`.env.example` 中两个值为空，Compose 会在缺失时提示配置。
+在 `server/` 中复制 `.env.example` 为 `.env`，填写 `JWT_SECRET` 和 `CORS_ORIGIN`。密钥可通过 `openssl rand -hex 48` 生成。旧 Compose 配置继续支持 `JWT_SECRET`。
+
+需要使用 Docker Secret 时，将密钥写入受保护的宿主机文件，设置 `CONSTELLA_JWT_SECRET_PATH`，然后使用 `docker compose -f docker-compose.yml -f docker-compose.secrets.yml up -d --build` 启动。
+
+`JWT_SECRET_FILE` 和 `JWT_SECRET` 不能同时设置。Docker Secret 文件由宿主机负责保护，容器内只读挂载到 `/run/secrets/constella_jwt`。
 
 ```bash
 docker compose up -d --build
@@ -148,7 +154,7 @@ node scripts/rotate-service-identity.cjs --database /path/to/clone/constella.db 
 
 默认桌面构建不再额外携带 `node.exe`。本次运行时调整不改变 HTTP、WebSocket 或现有存储格式，不需要手动转换数据库。自托管服务和 Docker 仍需满足生产环境的 CORS 和 JWT 配置要求。
 
-升级前停止服务，在同一时间点备份 SQLite、LevelDB、上传文件、配置和有效 JWT 密钥。桌面版沿用用户数据目录中的 `backend/` 和 `config.local.yaml`，不要只备份安装目录。
+升级前停止服务，在同一时间点备份 SQLite、LevelDB、上传文件、配置和有效 JWT 密钥。桌面版沿用用户数据目录中的 `backend/` 与 `jwt-key-v1.json`，旧版 `config.local.yaml` 会在升级时迁移。
 
 ### 1.4.2 升级与兼容
 

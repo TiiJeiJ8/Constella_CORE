@@ -1,4 +1,7 @@
 import { cleanupTest } from './setup';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 afterAll(cleanupTest);
 
 test('production rejects unsafe JWT secrets and wildcard, path, or missing browser origins', () => {
@@ -32,6 +35,28 @@ test('production rejects unsafe JWT secrets and wildcard, path, or missing brows
         expect(() => jest.isolateModules(() => require('../src/config'))).toThrow('JWT_SECRET');
     } finally {
         process.env = original;
+    }
+});
+
+test('production accepts a JWT secret file and rejects conflicting sources', () => {
+    const original = { ...process.env };
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'constella-jwt-config-'));
+    const filePath = path.join(directory, 'jwt-secret');
+    fs.writeFileSync(filePath, 'file-based-jwt-secret-for-production-validation-1234567890\n', { mode: 0o600 });
+    try {
+        process.env.NODE_ENV = 'production';
+        process.env.CORS_ORIGIN = 'https://example.invalid';
+        delete process.env.JWT_SECRET;
+        process.env.JWT_SECRET_FILE = filePath;
+        jest.isolateModules(() => {
+            const { config } = require('../src/config');
+            expect(config.jwt.secret).toBe('file-based-jwt-secret-for-production-validation-1234567890');
+        });
+        process.env.JWT_SECRET = 'environment-jwt-secret-for-production-validation-1234567890';
+        expect(() => jest.isolateModules(() => require('../src/config'))).toThrow('Configure either JWT_SECRET or JWT_SECRET_FILE');
+    } finally {
+        process.env = original;
+        fs.rmSync(directory, { recursive: true, force: true });
     }
 });
 

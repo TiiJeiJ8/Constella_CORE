@@ -2,7 +2,6 @@ import dotenv from 'dotenv';
 import * as yaml from 'js-yaml';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
 import { randomBytes } from 'crypto';
 
 dotenv.config();
@@ -120,10 +119,6 @@ const PLACEHOLDER_JWT_SECRETS = new Set([
     'default',
 ]);
 
-interface UserRuntimeConfig extends ConfigObject {
-    jwt?: YamlJwtConfig;
-}
-
 // 加载 Yaml 配置文件
 function loadYamlConfig(): YamlConfig {
     const env = process.env.NODE_ENV || 'development';
@@ -183,23 +178,6 @@ function readNumberEnv(name: string, defaultValue: number): number {
     return Number.isFinite(value) ? value : defaultValue;
 }
 
-function getUserConfigBaseDir(): string {
-    if (process.env.CONSTELLA_USER_CONFIG_DIR) {
-        return process.env.CONSTELLA_USER_CONFIG_DIR;
-    }
-
-    if (process.platform === 'win32') {
-        return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Constella');
-    }
-
-    const xdgConfigHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-    return path.join(xdgConfigHome, 'Constella');
-}
-
-function getUserConfigPath(): string {
-    return path.join(getUserConfigBaseDir(), 'config.local.yaml');
-}
-
 function isUnsafeJwtSecret(secret?: string): boolean {
     if (!secret) return true;
     const normalizedSecret = secret.trim();
@@ -208,46 +186,34 @@ function isUnsafeJwtSecret(secret?: string): boolean {
     return normalizedSecret.length < MIN_JWT_SECRET_LENGTH;
 }
 
-function loadUserRuntimeConfig(): UserRuntimeConfig {
-    const userConfigPath = getUserConfigPath();
-    if (!fs.existsSync(userConfigPath)) {
-        return {};
-    }
-
-    try {
-        const raw = fs.readFileSync(userConfigPath, 'utf8');
-        const parsed = yaml.load(raw);
-        if (typeof parsed === 'object' && parsed !== null) {
-            return parsed as UserRuntimeConfig;
-        }
-    } catch (error) {
-        console.error(`Failed to load user runtime config from ${userConfigPath}:`, error);
-    }
-
-    return {};
-}
-
-function saveUserRuntimeConfig(configToSave: UserRuntimeConfig): void {
-    const userConfigPath = getUserConfigPath();
-    const userConfigDir = path.dirname(userConfigPath);
-    fs.mkdirSync(userConfigDir, { recursive: true });
-
-    const dumped = yaml.dump(configToSave, {
-        noRefs: true,
-        lineWidth: 120,
-    });
-    fs.writeFileSync(userConfigPath, dumped, 'utf8');
+function configError(message: string, code: string): Error {
+    return Object.assign(new Error(message), { code });
 }
 
 function resolveJwtSecret(yamlSecret?: string): string {
     const env = process.env.NODE_ENV || 'development';
     const envSecret = process.env.JWT_SECRET;
+    const secretFilePath = process.env.JWT_SECRET_FILE?.trim();
+    if (envSecret?.trim() && secretFilePath) {
+        throw configError('Configure either JWT_SECRET or JWT_SECRET_FILE, not both.', 'JWT_SECRET_SOURCE_CONFLICT');
+    }
+    if (secretFilePath) {
+        let fileSecret: string;
+        try {
+            if (!fs.statSync(secretFilePath).isFile()) throw new Error('not a file');
+            fileSecret = fs.readFileSync(secretFilePath, 'utf8').trim();
+        } catch {
+            throw configError('JWT_SECRET_FILE is unavailable or unreadable.', 'JWT_SECRET_FILE_UNAVAILABLE');
+        }
+        if (isUnsafeJwtSecret(fileSecret)) throw configError('JWT_SECRET_FILE must contain a secure JWT secret.', 'JWT_SECRET_FILE_INVALID');
+        return fileSecret;
+    }
     if (!isUnsafeJwtSecret(envSecret)) {
         return envSecret!.trim();
     }
-    if (envSecret) {
+    if (envSecret?.trim()) {
         if (env === 'production') {
-            throw new Error('JWT_SECRET must contain at least 32 characters and cannot be a placeholder.');
+            throw configError('JWT_SECRET must contain at least 32 characters and cannot be a placeholder.', 'JWT_SECRET_INVALID');
         }
         console.warn('JWT_SECRET from env is unsafe or too short, ignoring it.');
     }
@@ -262,34 +228,8 @@ function resolveJwtSecret(yamlSecret?: string): string {
     if (env === 'test') {
         return 'test_jwt_secret_key_for_testing_only';
     }
-
-    const userRuntimeConfig = loadUserRuntimeConfig();
-    const userSecret = userRuntimeConfig.jwt?.secret;
-    if (!isUnsafeJwtSecret(userSecret)) {
-        return userSecret!.trim();
-    }
-
-    const generatedSecret = randomBytes(48).toString('hex');
-
-    try {
-        saveUserRuntimeConfig({
-            ...userRuntimeConfig,
-            jwt: {
-                ...userRuntimeConfig.jwt,
-                secret: generatedSecret,
-            },
-        });
-        console.warn(`Generated JWT secret for local runtime config at ${getUserConfigPath()}.`);
-        return generatedSecret;
-    } catch (error) {
-        if (env === 'production') {
-            throw new Error(
-                `JWT secret is missing and auto-persist failed. Set JWT_SECRET or make ${getUserConfigPath()} writable.`
-            );
-        }
-        console.error('Failed to persist generated JWT secret, using in-memory secret for current process.', error);
-        return generatedSecret;
-    }
+    if (env === 'production') throw configError('JWT_SECRET or JWT_SECRET_FILE must provide a secure production key.', 'JWT_SECRET_MISSING');
+    return randomBytes(48).toString('hex');
 }
 
 const yamlConfig = loadYamlConfig();

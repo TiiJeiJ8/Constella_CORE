@@ -3,10 +3,12 @@ const fs = require('node:fs'), path = require('node:path'), crypto = require('no
 const assert = require('node:assert/strict'), net = require('node:net')
 const { spawnSync } = require('node:child_process'), { once } = require('node:events')
 const Y = require('yjs'), { WebsocketProvider } = require('y-websocket'), WebSocket = require('ws')
-const root = path.resolve(__dirname, '..'), reportDir = path.join(root, '.cache', 'release-1.4.2')
+const root = path.resolve(__dirname, '..')
+const version = require(path.join(root, 'package.json')).version.replace(/^v/, '')
+const reportDir = path.join(root, '.cache', `release-${version}`)
 fs.mkdirSync(reportDir, { recursive: true })
 const env = { ...process.env, JWT_SECRET: crypto.randomBytes(48).toString('hex'), CORS_ORIGIN: 'http://localhost:5173' }
-const composeArgs = ['compose', '--project-name', `constella142-validation-${Date.now()}`, '--file', path.join(root, 'docker-compose.yml')]
+const composeArgs = ['compose', '--project-name', `constella-${version.replace(/\./g, '')}-validation-${Date.now()}`, '--file', path.join(root, 'docker-compose.yml')]
 const clients = []
 let base, roomId, owner, peer, asset, snapshotId
 const password = crypto.randomBytes(18).toString('base64url')
@@ -68,7 +70,7 @@ async function main() {
     owner = await api('/auth/register', { method: 'POST', body: { username, email: `${username}@example.invalid`, password }, account: null })
     console.log('Registration succeeded')
     peer = await api('/auth/register', { method: 'POST', body: { username: `${username}_peer`, email: `${username}_peer@example.invalid`, password }, account: null })
-    roomId = (await api('/rooms', { method: 'POST', body: { name: 'Docker 1.4.2 acceptance' } })).room.id
+    roomId = (await api('/rooms', { method: 'POST', body: { name: `Docker ${version} acceptance` } })).room.id
     await api(`/rooms/${roomId}/join`, { method: 'POST', body: {}, account: peer })
     const first = await connect(owner), second = await connect(peer)
     first.doc.getMap('nodes').set('persisted-node', new Y.Map([['x', 314], ['rotation', 19]]))
@@ -103,7 +105,8 @@ async function main() {
         registration: true, legacyUsernameLogin: true, roomFlow: true, uploadHash: true, yjsSync: true,
         snapshotRestore: true, offlineReconnect: true, sqliteRestartAndRecreate: true,
         leveldbRestartAndRecreate: true, uploadsRestartAndRecreate: true,
-        imageId: docker(['image', 'inspect', '--format', '{{.Id}}', 'constella-core-api:1.4.2']),
+        version,
+        imageId: docker(['image', 'inspect', '--format', '{{.Id}}', `constella-core-api:${version}`]),
         baseImageDigests: JSON.parse(docker(['image', 'inspect', '--format', '{{json .RepoDigests}}', 'node:22.12.0-bookworm-slim'])) }
     fs.writeFileSync(path.join(reportDir, 'docker-result.json'), JSON.stringify(result, null, 2) + '\n')
     console.log(JSON.stringify(result, null, 2))
