@@ -184,4 +184,4 @@ node scripts/rotate-service-identity.cjs --database /path/to/clone/constella.db 
 
 ## License
 
-MIT
+[Apache License 2.0](./LICENSE)

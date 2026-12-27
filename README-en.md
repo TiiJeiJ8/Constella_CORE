@@ -180,4 +180,4 @@ Before upgrading, stop the service and back up SQLite, LevelDB, uploads, configu
 
 ## License
 
-MIT
+[Apache License 2.0](./LICENSE)
